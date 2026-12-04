@@ -237,22 +237,20 @@ class TestDepartmentIsolation:
         res = client.get("/api/v1/admin/workspaces/AI202", headers=auth_headers(admin_cs))
         assert res.status_code in (403, 404)
 
-    def test_super_admin_no_dept_sees_all(self, client, db):
-        """An admin with department=None is a super-admin and can see all workspaces."""
-        staff_cs = create_user(db, "staff_cs@test.edu", "pass", "staff", "CS Staff")
-        staff_ai = create_user(db, "staff_ai@test.edu", "pass", "staff", "AI Staff")
-        admin_super = create_user(db, "superadmin@test.edu", "pass", "administrator", "Super Admin", department=None)
+    def test_null_dept_admin_fail_closed_and_sees_no_workspaces(self, client, db):
+        """ADR-002: An admin with department=None has NO department access (fail-closed)."""
+        staff_cs = create_user(db, "staff_cs@test.edu", "pass", "staff", "CS Staff", department="CS")
+        staff_ai = create_user(db, "staff_ai@test.edu", "pass", "staff", "AI Staff", department="AI")
+        admin_no_dept = create_user(db, "nodeptadmin@test.edu", "pass", "administrator", "No Dept Admin", department=None)
 
         ws_cs = create_workspace(db, "CS101", "CS WS", staff_cs, department="CS")
         ws_ai = create_workspace(db, "AI101", "AI WS", staff_ai, department="AI")
 
-        res = client.get("/api/v1/admin/workspaces", headers=auth_headers(admin_super))
+        res = client.get("/api/v1/admin/workspaces", headers=auth_headers(admin_no_dept))
         assert res.status_code == 200
         data = res.json()
         items = data.get("items", data) if isinstance(data, dict) else data
-        ws_ids = [item["id"] for item in items]
-        assert "CS101" in ws_ids
-        assert "AI101" in ws_ids
+        assert len(items) == 0
 
 
 # ===========================================================================

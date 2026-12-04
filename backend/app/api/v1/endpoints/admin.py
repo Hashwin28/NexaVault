@@ -231,8 +231,22 @@ def get_admin_dashboard(
 ):
     """
     Returns high-level administrative statistics scoped to the admin's department.
-    Super-admins (department=None) see global stats.
+    Fail-closed: Administrators without an assigned department see 0 across all metrics (ADR-002).
     """
+    if not current_admin.department or not current_admin.department.strip():
+        return AdminDashboardStats(
+            total_workspaces=0,
+            active_workspaces=0,
+            archived_workspaces=0,
+            total_staff=0,
+            total_students=0,
+            total_projects=0,
+            total_groups=0,
+            open_review_rounds=0,
+            total_submissions=0,
+            department=None,
+        )
+
     ws_ids = get_admin_workspace_ids(db, current_admin)
 
     # Workspace counts
@@ -252,13 +266,16 @@ def get_admin_dashboard(
         active_workspaces = 0
         archived_workspaces = 0
 
-    # Staff count scoped to department
-    staff_query = db.query(User).filter(User.role == "staff")
-    if current_admin.department is not None:
-        staff_query = staff_query.filter(
-            or_(User.department == current_admin.department, User.department.is_(None))
+    # Staff count strictly scoped to admin's department (excluding untagged staff)
+    total_staff = (
+        db.query(User)
+        .filter(
+            User.role == "staff",
+            User.department.isnot(None),
+            func.upper(User.department) == current_admin.department.strip().upper(),
         )
-    total_staff = staff_query.count()
+        .count()
+    )
 
     # Students enrolled in dept workspaces
     if ws_ids:
@@ -464,6 +481,12 @@ def update_admin_workspace(
     }
 
     update_data = body.model_dump(exclude_unset=True)
+    if "department" in update_data and update_data["department"] is not None:
+        if update_data["department"].strip().upper() != current_admin.department.strip().upper():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Administrators cannot reassign workspaces to another department.",
+            )
     for field, value in update_data.items():
         setattr(ws, field, value)
 
@@ -911,15 +934,17 @@ def list_admin_staff(
     current_admin: User = Depends(get_current_admin),
 ):
     """
-    Returns a paginated list of staff users scoped to the admin's department.
+    Returns a paginated list of staff users strictly scoped to the admin's department.
     Includes workspace_count per staff member.
     """
-    query = db.query(User).filter(User.role == "staff")
+    if not current_admin.department or not current_admin.department.strip():
+        return {"items": [], "total": 0, "page": 1, "total_pages": 1, "limit": limit, "offset": offset}
 
-    if current_admin.department is not None:
-        query = query.filter(
-            or_(User.department == current_admin.department, User.department.is_(None))
-        )
+    query = db.query(User).filter(
+        User.role == "staff",
+        User.department.isnot(None),
+        func.upper(User.department) == current_admin.department.strip().upper(),
+    )
 
     if search and search.strip():
         pattern = f"%{search.strip()}%"
@@ -987,13 +1012,17 @@ def get_admin_staff_detail(
             detail="Target user is not a staff member.",
         )
 
-    # Dept access check
-    if current_admin.department is not None:
-        if target.department is not None and target.department != current_admin.department:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied: staff member is not in your department.",
-            )
+    # Strict department access check (ADR-002: NULL department grants no access)
+    if not current_admin.department or not current_admin.department.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Administrator has no department assignment.",
+        )
+    if not target.department or target.department.strip().upper() != current_admin.department.strip().upper():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: staff member is not in your department.",
+        )
 
     # Workspace assignments
     staff_entries = (
@@ -1241,31 +1270,41 @@ def update_user_account_status(
             detail="Cannot change the status of another administrator account.",
         )
 
-    # Dept access check
-    if current_admin.department is not None:
-        if target.role.lower() in ["staff", "teacher"]:
-            if target.department is not None and target.department != current_admin.department:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied: user is not in your department.",
-                )
-        elif target.role.lower() == "student":
-            # Verify student is enrolled in admin's workspaces
-            admin_ws_ids = get_admin_workspace_ids(db, current_admin)
-            membership = db.query(GroupMembership).filter(GroupMembership.user_id == user_id).first()
-            enrolled_in_admin_ws = False
-            if membership:
-                enrolled_ws = (
-                    db.query(WorkspaceGroup)
-                    .filter(WorkspaceGroup.group_id == membership.group_id)
-                    .all()
-                )
-                enrolled_in_admin_ws = any(e.workspace_id in admin_ws_ids for e in enrolled_ws)
-            if not enrolled_in_admin_ws:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied: student is not enrolled in your department's workspaces.",
-                )
+    # Strict department access check (ADR-002: NULL department grants no access)
+    if not current_admin.department or not current_admin.department.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Administrator has no department assignment.",
+        )
+
+    if target.role.lower() in ["staff", "teacher"]:
+        if not target.department or target.department.strip().upper() != current_admin.department.strip().upper():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: user is not in your department.",
+            )
+    elif target.role.lower() == "student":
+        # Verify student is enrolled in admin's department workspaces
+        admin_ws_ids = get_admin_workspace_ids(db, current_admin)
+        if not admin_ws_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: student is not enrolled in your department's workspaces.",
+            )
+        membership = db.query(GroupMembership).filter(GroupMembership.user_id == user_id).first()
+        enrolled_in_admin_ws = False
+        if membership:
+            enrolled_ws = (
+                db.query(WorkspaceGroup)
+                .filter(WorkspaceGroup.group_id == membership.group_id)
+                .all()
+            )
+            enrolled_in_admin_ws = any(e.workspace_id in admin_ws_ids for e in enrolled_ws)
+        if not enrolled_in_admin_ws:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: student is not enrolled in your department's workspaces.",
+            )
 
     old_status = target.is_active
     target.is_active = body.is_active
@@ -1661,9 +1700,9 @@ def provision_admin_account(
     """
     is_authorized = False
     actor_id: Optional[int] = None
-    provision_secret = os.getenv("ADMIN_PROVISION_SECRET", "NexaVault-Admin-Provision-2026-ProdSecret!")
+    provision_secret = os.getenv("ADMIN_PROVISION_SECRET")
 
-    # Check 1: Shared provision secret
+    # Check 1: Shared provision secret (requires explicit ADMIN_PROVISION_SECRET in environment; fallback prohibited)
     if x_provision_secret:
         if not provision_secret or x_provision_secret != provision_secret:
             raise HTTPException(
@@ -1675,13 +1714,17 @@ def provision_admin_account(
     # Check 2: Authenticated Administrator
     elif current_user and current_user.role.lower() == "administrator":
         actor_id = current_user.id
-        if current_user.department:
-            # Department admin can only provision admins within their own department
-            if body.department != current_user.department:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Department Administrators may only provision administrators for their own department ({current_user.department}).",
-                )
+        if not current_user.department or not current_user.department.strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Administrator has no department assignment.",
+            )
+        clean_target_dept = body.department.strip().upper() if body.department else ""
+        if clean_target_dept != current_user.department.strip().upper():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Department Administrators may only provision administrators for their own department ({current_user.department}).",
+            )
         is_authorized = True
 
     if not is_authorized:
@@ -1690,20 +1733,34 @@ def provision_admin_account(
             detail="Unauthorized: Provisioning requires a valid X-Provision-Secret header or an active Administrator session.",
         )
 
-    existing = db.query(User).filter(User.email == body.email).first()
+    # Department validation (ADR-002: Default Administrator role is department-scoped)
+    if not body.department or not body.department.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Administrator department is required. NexaVault administrators must be department-scoped.",
+        )
+
+    if len(body.password) < 8 or len(body.password) > 128:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be between 8 and 128 characters long.",
+        )
+
+    existing = db.query(User).filter(User.email == body.email.strip().lower()).first()
     if existing:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"A user with email '{body.email}' already exists.",
         )
 
+    clean_dept = body.department.strip().upper()
     hashed = hash_password(body.password)
     new_admin = User(
-        email=body.email,
-        full_name=body.full_name,
+        email=body.email.strip().lower(),
+        full_name=body.full_name.strip(),
         hashed_password=hashed,
         role="administrator",
-        department=body.department,
+        department=clean_dept,
         is_active=True,
     )
     db.add(new_admin)

@@ -348,23 +348,50 @@ def test_department_scoped_admin_workspace_isolation(client, db):
     assert res_cross.status_code in [403, 404]
 
 
-def test_global_admin_sees_all_departments(client, db):
-    """Global admin (department=None) can access workspaces from all departments."""
+def test_null_department_admin_has_zero_access(client, db):
+    """ADR-002: Administrator with department=None receives no access (fail-closed)."""
     staff_cs = create_test_user(db, "prof.cs2@nexavault.edu", "Pass123!", "staff", "CS Prof", "CS")
     staff_ece = create_test_user(db, "prof.ece2@nexavault.edu", "Pass123!", "staff", "ECE Prof", "ECE")
     
     ws_cs = Workspace(id=201, name="CS Capstone 2", term="2026", department="CS", owner_id=staff_cs.id)
     ws_ece = Workspace(id=202, name="ECE Robotics 2", term="2026", department="ECE", owner_id=staff_ece.id)
-    db.add_all([ws_cs, ws_ece])
+    ws_untagged = Workspace(id=203, name="Untagged Workspace", term="2026", department=None, owner_id=staff_cs.id)
+    db.add_all([ws_cs, ws_ece, ws_untagged])
     db.commit()
 
-    global_admin = create_test_user(db, "global.admin@nexavault.edu", "Pass123!", "administrator", "Global Admin", None)
+    null_admin = create_test_user(db, "null.admin@nexavault.edu", "Pass123!", "administrator", "Null Admin", None)
 
-    res = client.get("/api/v1/admin/workspaces", headers=get_auth_headers(global_admin))
+    # NULL admin list workspaces must be empty (fail-closed)
+    res = client.get("/api/v1/admin/workspaces", headers=get_auth_headers(null_admin))
+    assert res.status_code == 200
+    assert len(res.json()["items"]) == 0
+
+    # NULL admin dashboard stats must be 0
+    dash_res = client.get("/api/v1/admin/dashboard", headers=get_auth_headers(null_admin))
+    assert dash_res.status_code == 200
+    assert dash_res.json()["total_workspaces"] == 0
+    assert dash_res.json()["total_staff"] == 0
+
+
+def test_untagged_workspaces_isolated_from_dept_admin(client, db):
+    """ADR-002: Workspaces without a department tag are not visible to department administrators."""
+    staff = create_test_user(db, "prof.gen@nexavault.edu", "Pass123!", "staff", "General Prof", "CS")
+    ws_untagged = Workspace(id=301, name="General Sandbox", term="2026", department=None, owner_id=staff.id)
+    ws_cs = Workspace(id=302, name="CS Core", term="2026", department="CS", owner_id=staff.id)
+    db.add_all([ws_untagged, ws_cs])
+    db.commit()
+
+    admin_cs = create_test_user(db, "admin.cs_iso@nexavault.edu", "Pass123!", "administrator", "CS Admin", "CS")
+
+    res = client.get("/api/v1/admin/workspaces", headers=get_auth_headers(admin_cs))
     assert res.status_code == 200
     ws_ids = [str(w["id"]) for w in res.json()["items"]]
-    assert "201" in ws_ids
-    assert "202" in ws_ids
+    assert "302" in ws_ids
+    assert "301" not in ws_ids  # Untagged workspace is strictly excluded!
+
+    # Direct detail access on untagged workspace returns 404
+    res_direct = client.get("/api/v1/admin/workspaces/301", headers=get_auth_headers(admin_cs))
+    assert res_direct.status_code in [403, 404]
 
 
 # ===========================================================================
@@ -403,8 +430,8 @@ def test_provision_admin_with_valid_shared_secret(client, db, monkeypatch):
 
 
 def test_provision_admin_by_authenticated_admin(client, db):
-    """Existing administrator can provision another administrator."""
-    admin = create_test_user(db, "admin.root@nexavault.edu", "Pass123!", "administrator", "Root Admin", None)
+    """Existing administrator can provision another administrator for their department."""
+    admin = create_test_user(db, "admin.root@nexavault.edu", "Pass123!", "administrator", "BioTech Admin", "BioTech")
 
     response = client.post(
         "/api/v1/admin/provision",

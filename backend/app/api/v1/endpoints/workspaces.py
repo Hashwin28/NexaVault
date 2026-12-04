@@ -2,18 +2,20 @@ import os
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Union
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
 from fastapi.responses import FileResponse
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 from app.core.config import settings
+from app.core.security import decode_access_token
+from app.core.permissions import can_access_workspace
 from app.services.storage_service import (
     process_and_store_image,
     delete_notice_images,
     cleanup_expired_notices_storage,
     get_storage_dir,
 )
-from app.api.deps import get_db, get_current_user, get_current_staff, get_current_student
+from app.api.deps import get_db, get_current_user, get_current_staff, get_current_student, oauth2_scheme
 from app.models.user import User
 from app.models.workspace import (
     Workspace,
@@ -1096,19 +1098,99 @@ def list_workspace_projects(
 # --- NOTICE BOARD ---
 
 @router.get("/notices/images/{filename}")
-def get_notice_image(filename: str):
+def get_notice_image(
+    filename: str,
+    token: Optional[str] = Query(None),
+    auth_token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
     """
     Safely serves uploaded workspace notice images and thumbnails.
-    Includes strict path sanitization and public caching headers.
+    Enforces:
+      1. Authentication via Bearer header or query token parameter.
+      2. Strict path traversal rejection and file integrity validation.
+      3. Workspace authorization: only students in the workspace, assigned staff, or department administrators.
+      4. Expiration check: expired or archived notice images cannot be retrieved.
     """
+    # 1. Authentication
+    active_token = auth_token or token
+    if not active_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication credentials required to access uploaded files.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    payload = decode_access_token(active_token)
+    if not payload or not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user = db.query(User).filter(User.email == payload.get("sub")).first()
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account not found or deactivated.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # 2. Strict path sanitization and traversal prevention
+    if not filename or ".." in filename or "/" in filename or "\\" in filename:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filename format.")
+
     safe_filename = os.path.basename(filename)
-    file_path = os.path.join(get_storage_dir(), safe_filename)
+    if safe_filename != filename:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid filename format.")
+
+    storage_dir = os.path.realpath(get_storage_dir())
+    file_path = os.path.realpath(os.path.join(storage_dir, safe_filename))
+
+    if os.path.commonpath([storage_dir, file_path]) != storage_dir:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Path traversal attempt detected.")
+
     if not os.path.isfile(file_path):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image attachment not found.")
+
+    # 3. Associate filename with notice and check workspace access
+    base_key = safe_filename.replace("_thumb.webp", ".webp") if safe_filename.endswith("_thumb.webp") else safe_filename
+    notice = (
+        db.query(WorkspaceNotice)
+        .filter(
+            or_(
+                WorkspaceNotice.image_key == base_key,
+                WorkspaceNotice.image_key == safe_filename,
+            )
+        )
+        .first()
+    )
+    if not notice:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notice record not found.")
+
+    if not can_access_workspace(db, user.id, notice.workspace_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: You do not have permission to view attachments from this workspace.",
+        )
+
+    # 4. Expiration check
+    if notice.is_archived:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notice attachment has expired.")
+
+    if notice.expires_at:
+        now_utc = datetime.now(timezone.utc)
+        exp = notice.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp <= now_utc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notice attachment has expired.")
+
     return FileResponse(
         file_path,
         media_type="image/webp",
-        headers={"Cache-Control": "public, max-age=86400, immutable"}
+        headers={"Cache-Control": "private, max-age=3600"},
     )
 
 @router.post("/notices/cleanup-expired", status_code=status.HTTP_200_OK)

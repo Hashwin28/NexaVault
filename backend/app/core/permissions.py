@@ -1,4 +1,5 @@
 from typing import Optional, Tuple
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.models.user import User
 from app.models.group import Group, GroupMembership
@@ -77,33 +78,30 @@ def can_access_workspace(db: Session, user_id: int, workspace_id: str) -> bool:
 def is_admin_for_workspace(db: Session, admin_user: User, workspace_id: str) -> bool:
     """
     Returns True if the administrator is authorized to access the given workspace.
-    - If admin.department is None → super-admin, can access all workspaces.
-    - Otherwise checks workspace.department == admin.department.
+    ADR-002:
+    - Default Administrator role is strictly department-scoped.
+    - A NULL or empty department grants NO access (fail-closed).
+    - Untagged workspaces (workspace.department is None) must NOT be visible to department administrators.
+    - An Administrator may only access workspaces belonging to their authorized department.
     """
     if admin_user.role.lower() != "administrator":
         return False
-    if admin_user.department is None:
-        # Super-admin: unrestricted access across all departments
-        workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
-        return workspace is not None
-    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
-    if not workspace:
+    if not admin_user.department or not admin_user.department.strip():
         return False
-    # Department-scoped admin: workspace must belong to the same dept,
-    # OR workspace has no dept tag (untagged workspaces visible to all dept admins)
-    return workspace.department is None or workspace.department == admin_user.department
+    workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    if not workspace or not workspace.department:
+        return False
+    return workspace.department.strip().upper() == admin_user.department.strip().upper()
 
 def get_admin_workspace_ids(db: Session, admin_user: User) -> list:
     """Returns list of workspace IDs accessible to this administrator."""
-    if admin_user.department is None:
-        # Super-admin: all workspaces
-        return [ws.id for ws in db.query(Workspace.id).all()]
-    # Department-scoped: workspaces with matching dept OR untagged workspaces
+    if admin_user.role.lower() != "administrator" or not admin_user.department or not admin_user.department.strip():
+        return []
     workspaces = (
-        db.query(Workspace)
+        db.query(Workspace.id)
         .filter(
-            (Workspace.department == admin_user.department) |
-            (Workspace.department.is_(None))
+            Workspace.department.isnot(None),
+            func.upper(Workspace.department) == admin_user.department.strip().upper()
         )
         .all()
     )

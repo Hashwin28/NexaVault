@@ -140,5 +140,11 @@ export function getMediaUrl(path) {
     return path;
   }
   const base = API_BASE_URL.replace(/\/api\/v1\/?$/, '');
-  return `${base}${path.startsWith('/') ? '' : '/'}${path}`;
+  const url = `${base}${path.startsWith('/') ? '' : '/'}${path}`;
+  const token = typeof window !== 'undefined' ? localStorage.getItem('nexavault_jwt_token') : null;
+  if (token) {
+    const separator = url.includes('?') ? '&' : '?';
+    return `${url}${separator}token=${encodeURIComponent(token)}`;
+  }
+  return url;
 }

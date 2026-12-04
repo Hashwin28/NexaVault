@@ -9,7 +9,7 @@ from app.models.group import Group, GroupMembership
 from app.models.project import Project
 from app.models.review import Submission, SubmissionVersion
 from app.schemas.search import SmartSearchResponse
-from app.core.permissions import get_user_active_group
+from app.core.permissions import get_user_active_group, get_admin_workspace_ids
 
 router = APIRouter(prefix="/search", tags=["Smart Search"])
 
@@ -152,6 +152,144 @@ def smart_search(
         student_results = [
             {"id": s.id, "full_name": s.full_name, "email": s.email}
             for s in students
+        ]
+
+        return SmartSearchResponse(
+            query=q,
+            workspaces=ws_results,
+            groups=group_results,
+            projects=project_results,
+            submissions=submission_results,
+            students=student_results,
+        )
+
+    if current_user.role.lower() == "administrator":
+        ws_ids = set(get_admin_workspace_ids(db, current_user))
+        if not ws_ids:
+            return SmartSearchResponse(
+                query=q,
+                workspaces=[],
+                groups=[],
+                projects=[],
+                submissions=[],
+                students=[],
+            )
+
+        # 1. Search Workspaces in admin's department
+        workspaces = (
+            db.query(Workspace)
+            .filter(
+                Workspace.id.in_(ws_ids),
+                or_(
+                    Workspace.name.ilike(term),
+                    Workspace.description.ilike(term),
+                    Workspace.term.ilike(term),
+                )
+            )
+            .limit(50)
+            .all()
+        )
+        ws_results = [
+            {"id": w.id, "name": w.name, "description": w.description, "term": w.term}
+            for w in workspaces
+        ]
+
+        # 2. Search Groups enrolled in admin's department workspaces
+        groups = (
+            db.query(Group)
+            .join(WorkspaceGroup, Group.id == WorkspaceGroup.group_id)
+            .filter(
+                WorkspaceGroup.workspace_id.in_(ws_ids),
+                Group.is_deleted == False,
+                Group.name.ilike(term),
+            )
+            .distinct()
+            .limit(50)
+            .all()
+        )
+        group_results = [
+            {"id": g.id, "name": g.name}
+            for g in groups
+        ]
+
+        # 3. Search Projects in admin's department workspaces
+        projects = (
+            db.query(Project)
+            .filter(
+                Project.workspace_id.in_(ws_ids),
+                or_(
+                    Project.name.ilike(term),
+                    Project.description.ilike(term),
+                )
+            )
+            .limit(50)
+            .all()
+        )
+        project_results = [
+            {"id": p.id, "name": p.name, "description": p.description, "workspace_id": p.workspace_id}
+            for p in projects
+        ]
+
+        # 4. Search Submissions
+        project_ids_subq = db.query(Project.id).filter(Project.workspace_id.in_(ws_ids)).subquery()
+        submissions = (
+            db.query(SubmissionVersion)
+            .join(Submission, SubmissionVersion.submission_id == Submission.id)
+            .join(Project, Submission.project_id == Project.id)
+            .filter(
+                Submission.project_id.in_(project_ids_subq),
+                or_(
+                    SubmissionVersion.notes.ilike(term),
+                    SubmissionVersion.link.ilike(term),
+                    Project.name.ilike(term),
+                )
+            )
+            .limit(50)
+            .all()
+        )
+        submission_results = [
+            {
+                "submission_id": s.submission_id,
+                "version_number": s.version_number,
+                "status": s.status,
+                "notes": s.notes,
+                "project_name": s.submission.project.name if s.submission and s.submission.project else None,
+            }
+            for s in submissions
+        ]
+
+        # 5. Search Students enrolled in admin's department workspaces
+        enrolled_group_ids = (
+            db.query(WorkspaceGroup.group_id)
+            .filter(WorkspaceGroup.workspace_id.in_(ws_ids))
+            .distinct()
+            .subquery()
+        )
+        students = (
+            db.query(User)
+            .join(GroupMembership, GroupMembership.user_id == User.id)
+            .filter(
+                GroupMembership.group_id.in_(enrolled_group_ids),
+                User.role == "student",
+                or_(
+                    User.full_name.ilike(term),
+                    User.email.ilike(term),
+                    User.roll_number.ilike(term),
+                )
+            )
+            .distinct()
+            .limit(50)
+            .all()
+        )
+        student_results = [
+            {
+                "id": u.id,
+                "full_name": u.full_name,
+                "email": u.email,
+                "roll_number": u.roll_number,
+                "department": u.department,
+            }
+            for u in students
         ]
 
         return SmartSearchResponse(

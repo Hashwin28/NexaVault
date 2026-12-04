@@ -1,4 +1,6 @@
 import time
+import os
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -10,14 +12,18 @@ from app.api.v1.router import api_router
 from app.db.session import engine
 
 # ---------------------------------------------------------------------------
-# Application Initialization & Configuration
+# Application Initialization & Lifespan Management
 # ---------------------------------------------------------------------------
-# Instantiate the core FastAPI application configured with project metadata,
-# customized OpenAPI schema endpoints, and interactive API documentation paths.
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+    yield
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     openapi_url=f"{settings.API_V1_STR}/openapi.json",
-    docs_url=f"{settings.API_V1_STR}/docs"
+    docs_url=f"{settings.API_V1_STR}/docs",
+    lifespan=lifespan,
 )
 
 # Custom Middleware to enforce no-store on all authenticated and private API responses
@@ -27,7 +33,7 @@ class NoCacheMiddleware(BaseHTTPMiddleware):
         response: Response = await call_next(request)
         if request.url.path.startswith(settings.API_V1_STR) or request.url.path.startswith("/api/"):
             if "/notices/images/" in request.url.path:
-                response.headers["Cache-Control"] = "public, max-age=86400, immutable"
+                response.headers["Cache-Control"] = "private, max-age=3600"
             else:
                 response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0, private"
                 response.headers["Pragma"] = "no-cache"
@@ -49,11 +55,7 @@ app.add_middleware(
 # Include API v1 routes
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
-# Mount local uploads static file directory
-from fastapi.staticfiles import StaticFiles
-import os
-os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=settings.UPLOAD_DIR), name="uploads")
+# Uploaded file storage is managed with authenticated authorization; unauthenticated public static mount removed (ADR-002, Phase 1)
 
 # Throttle timestamp to ensure Neon database is pinged at most once per 60 seconds
 _last_wake_timestamp = 0.0
@@ -81,60 +83,6 @@ def health(wake_db: bool = False):
         return {"server": "online", "database": "active"}
     except Exception as exc:
         return {"server": "online", "database": "waking", "message": "Database compute is resuming"}
-
-@app.on_event("startup")
-def bootstrap_administrators():
-    """
-    Ensures baseline administrator accounts are provisioned and active on server boot.
-    Idempotent: skips if accounts already exist and verifies active status.
-    """
-    try:
-        from app.db.session import SessionLocal
-        from app.models.user import User
-        from app.core.security import hash_password
-
-        db = SessionLocal()
-        try:
-            admin_email = "admin@nexavault.edu"
-            existing_admin = db.query(User).filter(User.email == admin_email).first()
-            if not existing_admin:
-                new_admin = User(
-                    email=admin_email,
-                    full_name="System Administrator",
-                    hashed_password=hash_password("AdminVault2026!"),
-                    role="administrator",
-                    department=None,
-                    is_active=True,
-                )
-                db.add(new_admin)
-                db.commit()
-            elif not existing_admin.is_active or existing_admin.role.lower() != "administrator":
-                existing_admin.is_active = True
-                existing_admin.role = "administrator"
-                db.commit()
-
-            cs_admin_email = "admin.cs@nexavault.edu"
-            existing_cs_admin = db.query(User).filter(User.email == cs_admin_email).first()
-            if not existing_cs_admin:
-                new_cs_admin = User(
-                    email=cs_admin_email,
-                    full_name="CS Department Admin",
-                    hashed_password=hash_password("AdminVault2026!"),
-                    role="administrator",
-                    department="CS",
-                    is_active=True,
-                )
-                db.add(new_cs_admin)
-                db.commit()
-            elif not existing_cs_admin.is_active or existing_cs_admin.role.lower() != "administrator":
-                existing_cs_admin.is_active = True
-                existing_cs_admin.role = "administrator"
-                existing_cs_admin.department = "CS"
-                db.commit()
-        finally:
-            db.close()
-    except Exception as exc:
-        print(f"[!] Notice: Failed to bootstrap administrator accounts on startup: {exc}")
 
 from app.core.cache import cache
 

@@ -137,11 +137,15 @@ def test_notice_creation_with_multipart_image(setup_workspace):
     image_path = os.path.join(storage_dir, res_data["image_key"])
     assert os.path.exists(image_path)
 
-    # Verify image can be fetched via endpoint
-    img_resp = client.get(res_data["image_url"])
+    # Verify unauthenticated request is rejected (Phase 1 protected uploads)
+    unauth_resp = client.get(res_data["image_url"])
+    assert unauth_resp.status_code == 401
+
+    # Verify image can be fetched via authenticated endpoint
+    img_resp = client.get(res_data["image_url"], headers=headers)
     assert img_resp.status_code == 200
     assert "image/webp" in img_resp.headers.get("content-type", "")
-    assert "public" in img_resp.headers.get("cache-control", "")
+    assert "private" in img_resp.headers.get("cache-control", "")
 
     # Cleanup created files
     delete_notice_images(res_data["image_key"])
