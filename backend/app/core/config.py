@@ -6,7 +6,7 @@ manage security keys, cache configurations, and configure CORS origins.
 """
 
 import os
-from typing import List, Union
+from typing import List, Optional, Union
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     """
     API_V1_STR: str = "/api/v1"
     PROJECT_NAME: str = "NexaVault Platform"
+    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development").lower()
     
     # Environment-based JWT settings
     JWT_SECRET: str = os.getenv("JWT_SECRET", "nexavault_secret_key_production_grade_32_chars_min")
@@ -37,6 +38,12 @@ class Settings(BaseSettings):
     )
     MAX_IMAGE_SIZE_BYTES: int = int(os.getenv("MAX_IMAGE_SIZE_BYTES", str(5 * 1024 * 1024)))  # 5MB
     NOTICE_EXPIRATION_HOURS: int = int(os.getenv("NOTICE_EXPIRATION_HOURS", "24"))
+
+    # GitHub API & Webhook Integration Settings (Secrets must come from environment variables)
+    GITHUB_API_TOKEN: Optional[str] = os.getenv("GITHUB_API_TOKEN") or os.getenv("GITHUB_TOKEN") or None
+    GITHUB_WEBHOOK_SECRET: Optional[str] = os.getenv("GITHUB_WEBHOOK_SECRET") or None
+    GITHUB_API_BASE_URL: str = os.getenv("GITHUB_API_BASE_URL", "https://api.github.com").rstrip("/")
+    GITHUB_SYNC_MAX_PAGES: int = int(os.getenv("GITHUB_SYNC_MAX_PAGES", "200"))
     
     # CORS Origins for Vite Frontend
     CORS_ORIGINS: Union[List[str], str] = [
@@ -66,6 +73,14 @@ class Settings(BaseSettings):
         return [v]
 
     def model_post_init(self, __context):
+        # Mandatory JWT_SECRET enforcement in production environments (ADR-006)
+        if self.ENVIRONMENT in ("production", "prod", "staging"):
+            if not self.JWT_SECRET or self.JWT_SECRET == "nexavault_secret_key_production_grade_32_chars_min" or len(self.JWT_SECRET) < 32:
+                raise ValueError(
+                    "CRITICAL SECURITY CONFIGURATION ERROR: A secure, unique JWT_SECRET of at least 32 characters must be provided in production environments. "
+                    "The default fallback secret is strictly prohibited."
+                )
+
         if self.DATABASE_URL.startswith("postgres://"):
             self.DATABASE_URL = self.DATABASE_URL.replace("postgres://", "postgresql://", 1)
         if "localhost" not in self.DATABASE_URL and "127.0.0.1" not in self.DATABASE_URL and "db" not in self.DATABASE_URL and "sqlite" not in self.DATABASE_URL:

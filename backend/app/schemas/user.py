@@ -26,6 +26,7 @@ class UserResponse(UserBase):
     role: str
     is_active: bool
     department: Optional[str] = None
+    github_username: Optional[str] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

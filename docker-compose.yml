@@ -25,6 +25,8 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/nexavault_db}
       JWT_SECRET: ${JWT_SECRET:-nexavault_local_dev_secret_key_32_characters_minimum}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000","http://localhost:80","http://localhost"]}
+      GITHUB_API_TOKEN: ${GITHUB_API_TOKEN:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
     ports:
       - "8000:8000"
     depends_on:

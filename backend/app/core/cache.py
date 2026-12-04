@@ -342,6 +342,9 @@ def key_project_updates(project_id: int) -> str:
 def key_project_github(project_id: int) -> str:
     return f"project:github:p{project_id}"
 
+def key_project_github_analytics(project_id: int) -> str:
+    return f"project:github_analytics:p{project_id}"
+
 def key_project_submissions(project_id: int) -> str:
     return f"project:submissions:p{project_id}"
 
@@ -383,6 +386,7 @@ def invalidate_project(project_id: int, workspace_id: Optional[str] = None) -> N
     cache.invalidate_prefix(f"project:progress:p{project_id}")
     cache.invalidate_prefix(f"project:updates:p{project_id}")
     cache.invalidate_prefix(f"project:github:p{project_id}")
+    cache.invalidate_prefix(f"project:github_analytics:p{project_id}")
     cache.invalidate_prefix(f"project:submissions:p{project_id}")
     cache.invalidate_prefix(f"project:reviews:p{project_id}")
     if workspace_id:

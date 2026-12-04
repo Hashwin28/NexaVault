@@ -60,6 +60,30 @@ export const projectApi = {
     apiRequest(`/projects/${projectId}/github`, {
       method: 'DELETE',
     }),
+  getGithubAnalytics: (projectId, options = {}) =>
+    apiRequest(`/projects/${projectId}/github/analytics`, options),
+  refreshGithubAnalytics: (projectId, { full = false } = {}) =>
+    apiRequest(`/projects/${projectId}/github/analytics/refresh${full ? '?full=true' : ''}`, {
+      method: 'POST',
+    }),
+  associateGithubRepository: (projectId, repoUrl) =>
+    apiRequest(`/projects/${projectId}/github/repository`, {
+      method: 'PUT',
+      body: { repo_url: repoUrl },
+    }),
+  mapGithubContributor: (projectId, { user_id, github_username, github_user_id = null }) =>
+    apiRequest(`/projects/${projectId}/github/contributors/map`, {
+      method: 'PUT',
+      body: {
+        user_id,
+        github_username,
+        ...(github_user_id ? { github_user_id } : {}),
+      },
+    }),
+  unmapGithubContributor: (projectId, userId) =>
+    apiRequest(`/projects/${projectId}/github/contributors/map/${userId}`, {
+      method: 'DELETE',
+    }),
   getProgress: (projectId, options = {}) => apiRequest(`/projects/${projectId}/progress`, options),
   updateProgress: (projectId, data) =>
     apiRequest(`/projects/${projectId}/progress`, {

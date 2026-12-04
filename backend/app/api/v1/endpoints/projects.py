@@ -473,66 +473,55 @@ def post_update_comment(
         created_at=comment.created_at
     )
 
+from app.services.github_analytics_service import (
+    InvalidGithubRepoUrlError,
+    parse_and_validate_github_url,
+    sync_github_link_commits,
+)
+
+
 def parse_repo_owner_and_name(repo_url: str):
-    if not repo_url:
-        return None, None
-    clean = re.sub(r"^https?://", "", repo_url.strip())
-    clean = re.sub(r"^www\.", "", clean)
-    clean = re.sub(r"^github\.com/", "", clean)
-    clean = re.sub(r"\.git$", "", clean).strip("/")
-    parts = clean.split("/")
-    if len(parts) >= 2:
-        return parts[0], parts[1]
-    return None, None
-
-def sync_github_commits_from_api(link_obj: GithubLink, db: Session) -> None:
-    """Fetch live commits from public GitHub repository and store them in database."""
-    owner, repo = parse_repo_owner_and_name(link_obj.repo_url)
-    if not owner or not repo:
-        return
-
-    api_url = f"https://api.github.com/repos/{owner}/{repo}/commits?per_page=15"
-    headers = {
-        "Accept": "application/vnd.github.v3+json",
-        "User-Agent": "NexaVault-Academic-Sync/1.0"
-    }
     try:
-        with httpx.Client(timeout=4.0) as client:
-            resp = client.get(api_url, headers=headers)
-            if resp.status_code == 200:
-                commits_data = resp.json()
-                if isinstance(commits_data, list):
-                    db.query(GithubCommit).filter(GithubCommit.github_link_id == link_obj.id).delete()
-                    for item in commits_data:
-                        sha = item.get("sha")
-                        commit_info = item.get("commit", {})
-                        msg = commit_info.get("message", "Commit")
-                        author_info = commit_info.get("author", {})
-                        author_name = author_info.get("name") or (item.get("author") or {}).get("login") or "Contributor"
-                        date_str = author_info.get("date")
-                        if date_str:
-                            try:
-                                committed_at = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-                            except Exception:
-                                committed_at = datetime.now(timezone.utc)
-                        else:
-                            committed_at = datetime.now(timezone.utc)
+        owner, repo, _ = parse_and_validate_github_url(repo_url)
+        return owner, repo
+    except InvalidGithubRepoUrlError:
+        return None, None
 
-                        if sha:
-                            c_obj = GithubCommit(
-                                github_link_id=link_obj.id,
-                                commit_sha=sha[:40],
-                                commit_message=msg[:500],
-                                author_name=author_name[:255],
-                                committed_at=committed_at
-                            )
-                            db.add(c_obj)
 
-                    link_obj.last_synced_at = datetime.now(timezone.utc)
-                    db.flush()
-    except Exception:
-        # Graceful fallback on network/rate-limit
-        pass
+def sync_github_commits_from_api(link_obj: GithubLink, db: Session, incremental: bool = True) -> None:
+    """Fetch commits from GitHub repository via paginated analytics sync service."""
+    sync_github_link_commits(link_obj, db, incremental=incremental, raise_on_error=False)
+
+
+def _to_github_commit_response(c: GithubCommit) -> GithubCommitResponse:
+    return GithubCommitResponse(
+        commit_sha=c.commit_sha,
+        commit_message=c.commit_message,
+        author_name=c.author_name,
+        github_author_login=c.github_author_login,
+        github_author_id=c.github_author_id,
+        author_email=c.author_email,
+        author_avatar_url=c.author_avatar_url,
+        committed_at=c.committed_at,
+    )
+
+
+def _to_github_link_response(link: GithubLink, limit: int = 100) -> GithubLinkResponse:
+    commits = [_to_github_commit_response(c) for c in (link.commits or [])[:limit]]
+    return GithubLinkResponse(
+        id=link.id,
+        project_id=link.project_id,
+        repo_url=link.repo_url,
+        repo_owner=link.repo_owner,
+        repo_name=link.repo_name,
+        default_branch=link.default_branch,
+        sync_status=link.sync_status,
+        sync_error=link.sync_error,
+        last_synced_at=link.last_synced_at,
+        created_at=link.created_at,
+        commits=commits,
+    )
+
 
 @router.get("/{project_id}/github", response_model=Optional[GithubLinkResponse])
 def get_project_github_info(
@@ -558,30 +547,12 @@ def get_project_github_info(
         cache.set(c_key, None, ttl=180, tags=[f"project:{project_id}:github", f"project:{project_id}"])
         return None
 
-    # Auto-sync once if commits have never been populated
-    if not link.commits and not link.last_synced_at:
-        sync_github_commits_from_api(link, db)
-        db.commit()
+    # Auto-sync once if commits have never been attempted
+    if not link.commits and not link.last_synced_at and (link.sync_status or "NEVER_SYNCED") == "NEVER_SYNCED":
+        sync_github_commits_from_api(link, db, incremental=False)
         db.refresh(link)
 
-    commits = [
-        GithubCommitResponse(
-            commit_sha=c.commit_sha,
-            commit_message=c.commit_message,
-            author_name=c.author_name,
-            committed_at=c.committed_at
-        )
-        for c in link.commits
-    ]
-
-    res = GithubLinkResponse(
-        id=link.id,
-        project_id=link.project_id,
-        repo_url=link.repo_url,
-        last_synced_at=link.last_synced_at,
-        created_at=link.created_at,
-        commits=commits
-    )
+    res = _to_github_link_response(link)
     cache.set(c_key, res.model_dump(), ttl=180, tags=[f"project:{project_id}:github", f"project:{project_id}"])
     return res
 
@@ -594,7 +565,7 @@ def link_project_github_repo(
     current_student: User = Depends(get_current_student)
 ):
     """
-    Link a public GitHub repository to the project and sync initial commits.
+    Link a GitHub repository to the project and sync initial commit history.
     Restricted to current group members.
     """
     project = db.query(Project).filter(Project.id == project_id).first()
@@ -604,21 +575,44 @@ def link_project_github_repo(
             detail="Project not found or access denied."
         )
 
-    clean_url = github_in.repo_url.strip()
+    try:
+        owner, repo, canonical_url = parse_and_validate_github_url(github_in.repo_url)
+    except InvalidGithubRepoUrlError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+
     existing_link = db.query(GithubLink).filter(GithubLink.project_id == project.id).first()
+    repo_changed = False
     if existing_link:
-        existing_link.repo_url = clean_url
+        repo_changed = existing_link.repo_url != canonical_url
+        existing_link.repo_url = canonical_url
+        existing_link.repo_owner = owner
+        existing_link.repo_name = repo
+        if repo_changed:
+            db.query(GithubCommit).filter(GithubCommit.github_link_id == existing_link.id).delete(synchronize_session=False)
+            existing_link.github_repo_id = None
+            existing_link.default_branch = None
+            existing_link.last_synced_at = None
+            existing_link.last_synced_commit_sha = None
+            existing_link.total_commits_count = 0
+            existing_link.sync_status = "NEVER_SYNCED"
+            existing_link.sync_error = None
+            existing_link.sync_error_code = None
         link_obj = existing_link
     else:
         link_obj = GithubLink(
             project_id=project.id,
-            repo_url=clean_url,
-            linked_by=current_student.id
+            repo_url=canonical_url,
+            repo_owner=owner,
+            repo_name=repo,
+            linked_by=current_student.id,
+            sync_status="NEVER_SYNCED",
         )
         db.add(link_obj)
 
     db.flush()
-    sync_github_commits_from_api(link_obj, db)
 
     client_ip = request.client.host if request.client else None
     log_audit(
@@ -627,32 +621,16 @@ def link_project_github_repo(
         action_type="GITHUB_LINKED",
         entity_type="PROJECT",
         entity_id=project.id,
-        new_value={"repo_url": clean_url},
+        new_value={"repo_url": canonical_url},
         ip_address=client_ip
     )
-
     db.commit()
+
+    sync_github_commits_from_api(link_obj, db, incremental=False)
     db.refresh(link_obj)
     invalidate_project(project_id, project.workspace_id)
 
-    commits = [
-        GithubCommitResponse(
-            commit_sha=c.commit_sha,
-            commit_message=c.commit_message,
-            author_name=c.author_name,
-            committed_at=c.committed_at
-        )
-        for c in link_obj.commits
-    ]
-
-    return GithubLinkResponse(
-        id=link_obj.id,
-        project_id=link_obj.project_id,
-        repo_url=link_obj.repo_url,
-        last_synced_at=link_obj.last_synced_at,
-        created_at=link_obj.created_at,
-        commits=commits
-    )
+    return _to_github_link_response(link_obj)
 
 @router.post("/{project_id}/github/sync", response_model=GithubLinkResponse)
 def sync_project_github_repo(
@@ -679,29 +657,11 @@ def sync_project_github_repo(
             detail="No GitHub repository linked to this project."
         )
 
-    sync_github_commits_from_api(link, db)
-    db.commit()
+    sync_github_commits_from_api(link, db, incremental=True)
     db.refresh(link)
     invalidate_project(project_id, project.workspace_id)
 
-    commits = [
-        GithubCommitResponse(
-            commit_sha=c.commit_sha,
-            commit_message=c.commit_message,
-            author_name=c.author_name,
-            committed_at=c.committed_at
-        )
-        for c in link.commits
-    ]
-
-    return GithubLinkResponse(
-        id=link.id,
-        project_id=link.project_id,
-        repo_url=link.repo_url,
-        last_synced_at=link.last_synced_at,
-        created_at=link.created_at,
-        commits=commits
-    )
+    return _to_github_link_response(link)
 
 @router.delete("/{project_id}/github", status_code=status.HTTP_200_OK)
 def unlink_project_github_repo(

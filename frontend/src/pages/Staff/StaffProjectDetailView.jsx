@@ -4,6 +4,7 @@ import { resultApi } from '../../api/resultApi';
 import { reviewApi } from '../../api/reviewApi';
 import { StaffResultCorrectionModal } from './StaffResultCorrectionModal';
 import GitHubRepoDashboard from '../../components/common/GitHubRepoDashboard';
+import GitHubContributionAnalytics from '../../components/staff/GitHubContributionAnalytics';
 
 const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: 'M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z' },
@@ -26,6 +27,11 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
   const [updates, setUpdates] = useState([]);
   const [github, setGithub] = useState(null);
   const [loadingGithub, setLoadingGithub] = useState(false);
+  const [githubAnalytics, setGithubAnalytics] = useState(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState(null);
+  const [refreshingAnalytics, setRefreshingAnalytics] = useState(false);
+  const [analyticsRefreshFeedback, setAnalyticsRefreshFeedback] = useState(null);
   const [publishing, setPublishing] = useState(false);
 
   // Staff Progress Control state
@@ -107,6 +113,7 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
 
   // In-memory cache for fast tab-switching
   const cacheRef = useRef({});
+  const analyticsRefreshLockRef = useRef(false);
 
   useEffect(() => {
     if (initialSection && SECTIONS.some((s) => s.id === initialSection)) {
@@ -116,9 +123,20 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
 
   useEffect(() => {
     if (projectId) {
+      setGithub(null);
+      setGithubAnalytics(null);
+      setAnalyticsError(null);
+      setAnalyticsRefreshFeedback(null);
       loadProjectOversight(projectId);
     }
   }, [projectId]);
+
+  // Lazy-load GitHub analytics when viewing overview or github tab
+  useEffect(() => {
+    if (projectId && (activeSection === 'overview' || activeSection === 'github')) {
+      loadGithubAnalytics(projectId);
+    }
+  }, [activeSection, projectId]);
 
   // Lazy-load GitHub data when user switches to GitHub tab
   useEffect(() => {
@@ -173,6 +191,114 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
     } finally {
       setLoadingGithub(false);
     }
+  };
+
+  const loadGithubAnalytics = async (pId, force = false) => {
+    if (!force && cacheRef.current[pId]?.analytics) {
+      setGithubAnalytics(cacheRef.current[pId].analytics);
+      setAnalyticsError(null);
+      setLoadingAnalytics(false);
+      return;
+    }
+
+    setLoadingAnalytics(true);
+    setAnalyticsError(null);
+    try {
+      const data = await projectApi.getGithubAnalytics(pId);
+      setGithubAnalytics(data);
+      if (!cacheRef.current[pId]) cacheRef.current[pId] = {};
+      cacheRef.current[pId].analytics = data;
+    } catch (err) {
+      setAnalyticsError(err.message || 'Failed to load GitHub contribution analytics.');
+    } finally {
+      setLoadingAnalytics(false);
+    }
+  };
+
+  const handleRefreshAnalytics = async (full = false) => {
+    if (!projectId || analyticsRefreshLockRef.current) return;
+    analyticsRefreshLockRef.current = true;
+    setRefreshingAnalytics(true);
+    setAnalyticsRefreshFeedback(null);
+    try {
+      const res = await projectApi.refreshGithubAnalytics(projectId, { full });
+      if (res?.analytics) {
+        setGithubAnalytics(res.analytics);
+        if (!cacheRef.current[projectId]) cacheRef.current[projectId] = {};
+        cacheRef.current[projectId].analytics = res.analytics;
+        cacheRef.current[projectId].github = null;
+        setGithub(null);
+      } else {
+        await loadGithubAnalytics(projectId, true);
+      }
+      const added = res?.new_commits_added ?? 0;
+      const total = res?.total_commits ?? res?.analytics?.total_commits ?? 0;
+      setAnalyticsRefreshFeedback({
+        type: 'success',
+        message: added > 0
+          ? `Analytics synchronized: ${added} new commit${added === 1 ? '' : 's'} added (${total} total).`
+          : `Analytics up to date (${total} total commits).`,
+      });
+    } catch (err) {
+      setAnalyticsRefreshFeedback({
+        type: 'error',
+        message: err.message || 'Failed to synchronize GitHub analytics.',
+      });
+      await loadGithubAnalytics(projectId, true);
+    } finally {
+      analyticsRefreshLockRef.current = false;
+      setRefreshingAnalytics(false);
+    }
+  };
+
+  const handleAssociateGithubRepository = async (repoUrl) => {
+    const updatedAnalytics = await projectApi.associateGithubRepository(projectId, repoUrl);
+    setGithubAnalytics(updatedAnalytics);
+    if (!cacheRef.current[projectId]) cacheRef.current[projectId] = {};
+    cacheRef.current[projectId].analytics = updatedAnalytics;
+    cacheRef.current[projectId].github = null;
+    setGithub(null);
+    const canonicalUrl = updatedAnalytics?.repository?.repo_url || repoUrl;
+    setOversightData((prev) => {
+      if (!prev?.project) return prev;
+      const updated = {
+        ...prev,
+        project: {
+          ...prev.project,
+          github_repo_url: canonicalUrl,
+        },
+      };
+      if (cacheRef.current[projectId]) {
+        cacheRef.current[projectId].oversight = updated;
+      }
+      return updated;
+    });
+    setAnalyticsRefreshFeedback({
+      type: 'success',
+      message: 'GitHub repository connected and synchronized.',
+    });
+  };
+
+  const handleMapContributor = async (payload) => {
+    const updatedAnalytics = await projectApi.mapGithubContributor(projectId, payload);
+    setGithubAnalytics(updatedAnalytics);
+    if (!cacheRef.current[projectId]) cacheRef.current[projectId] = {};
+    cacheRef.current[projectId].analytics = updatedAnalytics;
+    setAnalyticsRefreshFeedback({
+      type: 'success',
+      message: `Verified GitHub identity @${payload.github_username} linked to team member.`,
+    });
+  };
+
+  const handleUnmapContributor = async (userId) => {
+    const updatedAnalytics = await projectApi.unmapGithubContributor(projectId, userId);
+    setGithubAnalytics(updatedAnalytics);
+    if (!cacheRef.current[projectId]) cacheRef.current[projectId] = {};
+    cacheRef.current[projectId].analytics = updatedAnalytics;
+    setAnalyticsRefreshFeedback({
+      type: 'success',
+      message: 'GitHub contributor mapping removed.',
+    });
   };
 
   const loadUpdatesData = async (pId) => {
@@ -524,6 +650,19 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
               </div>
             </div>
           </div>
+
+          {/* GitHub Contribution Analytics Section */}
+          <GitHubContributionAnalytics
+            analytics={githubAnalytics}
+            loading={loadingAnalytics}
+            loadError={analyticsError}
+            refreshing={refreshingAnalytics}
+            refreshFeedback={analyticsRefreshFeedback}
+            onRefresh={handleRefreshAnalytics}
+            onAssociateRepo={handleAssociateGithubRepository}
+            onMapContributor={handleMapContributor}
+            onUnmapContributor={handleUnmapContributor}
+          />
         </div>
       )}
 
@@ -652,7 +791,19 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
       {/* Tab 4: GitHub */}
       {activeSection === 'github' && (
         <div className="space-y-6">
-          {project?.github_repo_url ? (
+          <GitHubContributionAnalytics
+            analytics={githubAnalytics}
+            loading={loadingAnalytics}
+            loadError={analyticsError}
+            refreshing={refreshingAnalytics}
+            refreshFeedback={analyticsRefreshFeedback}
+            onRefresh={handleRefreshAnalytics}
+            onAssociateRepo={handleAssociateGithubRepository}
+            onMapContributor={handleMapContributor}
+            onUnmapContributor={handleUnmapContributor}
+          />
+
+          {project?.github_repo_url && (
             loadingGithub ? (
               <div className="py-20 text-center text-xs font-mono text-slate-400">
                 <div className="w-6 h-6 rounded-full border-2 border-teal-500/20 border-t-teal-400 animate-spin mx-auto mb-2" />
@@ -665,22 +816,12 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
                 syncedCommits={github?.commits || []}
                 lastSyncedAt={github?.last_synced_at}
                 onSyncRepo={async () => {
-                  const res = await projectApi.syncGithub(projectId);
-                  setGithub(res);
-                  if (cacheRef.current[projectId]) {
-                    cacheRef.current[projectId].github = res;
-                  }
+                  await handleRefreshAnalytics(false);
+                  await loadGithubData(projectId);
                 }}
                 projectMembers={project?.members || []}
               />
             )
-          ) : (
-            <div className="p-12 text-center border border-dashed border-[#1B262E] rounded-xl bg-[#11181C] space-y-2">
-              <p className="text-sm font-semibold text-slate-300">No GitHub Repository Connected</p>
-              <p className="text-xs text-slate-500 font-sans">
-                The student group has not yet connected a public GitHub repository to this project.
-              </p>
-            </div>
           )}
         </div>
       )}

@@ -6,7 +6,7 @@ refresh tokens for session persistence, and email verification / reset tokens.
 """
 
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime, ForeignKey, Text
 from sqlalchemy.orm import relationship
 from app.db.base import Base
 
@@ -23,6 +23,8 @@ class User(Base):
     roll_number = Column(String(100), nullable=True, index=True)
     role = Column(String(50), default="student", nullable=False)  # "student" | "staff" | "administrator"
     department = Column(String(100), nullable=True, index=True)  # dept scope for administrators
+    github_username = Column(String(100), unique=True, nullable=True, index=True)  # Verified GitHub login
+    github_user_id = Column(BigInteger, unique=True, nullable=True, index=True)  # Stable GitHub numeric user ID
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 

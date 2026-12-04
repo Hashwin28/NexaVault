@@ -77,6 +77,11 @@ ACTION_META_REGISTRY = {
     "project_created": ("PROJECT", "Project Created", "New workspace project initiated"),
     "project_updated": ("PROJECT", "Project Updated", "Project details modified"),
     "project_repo_linked": ("PROJECT", "GitHub Linked", "GitHub repository linked to student project"),
+    "GITHUB_LINKED": ("PROJECT", "GitHub Repository Linked", "GitHub repository associated with project"),
+    "GITHUB_UNLINKED": ("PROJECT", "GitHub Repository Unlinked", "GitHub repository disconnected from project"),
+    "GITHUB_ANALYTICS_REFRESHED": ("PROJECT", "GitHub Analytics Refreshed", "Project GitHub commit history synchronized"),
+    "GITHUB_CONTRIBUTOR_MAPPED": ("PROJECT", "Contributor Identity Verified", "GitHub contributor mapped to verified team member"),
+    "GITHUB_CONTRIBUTOR_UNMAPPED": ("PROJECT", "Contributor Mapping Removed", "GitHub contributor mapping removed from team member"),
 
     # Administrator Operations
     "admin_workspace_updated": ("ADMIN", "Workspace Config Updated", "Administrator modified workspace configuration"),
