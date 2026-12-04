@@ -69,6 +69,7 @@ export const GitHubContributionAnalytics = ({
   loadError = null,
   refreshing = false,
   refreshFeedback = null,
+  onRetryLoad,
   onRefresh,
   onAssociateRepo,
   onMapContributor,
@@ -223,11 +224,11 @@ export const GitHubContributionAnalytics = ({
               <p className="mt-0.5 text-rose-300/90">{loadError}</p>
             </div>
           </div>
-          {onRefresh && (
+          {(onRetryLoad || onRefresh) && (
             <button
               type="button"
-              onClick={() => onRefresh(false)}
-              disabled={refreshing}
+              onClick={() => (onRetryLoad ? onRetryLoad() : onRefresh(false))}
+              disabled={refreshing || loading}
               className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-mono text-xs shrink-0"
             >
               Retry

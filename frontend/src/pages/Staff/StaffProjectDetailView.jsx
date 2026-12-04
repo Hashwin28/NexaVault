@@ -658,6 +658,7 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
             loadError={analyticsError}
             refreshing={refreshingAnalytics}
             refreshFeedback={analyticsRefreshFeedback}
+            onRetryLoad={() => loadGithubAnalytics(projectId, true)}
             onRefresh={handleRefreshAnalytics}
             onAssociateRepo={handleAssociateGithubRepository}
             onMapContributor={handleMapContributor}
@@ -797,6 +798,7 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
             loadError={analyticsError}
             refreshing={refreshingAnalytics}
             refreshFeedback={analyticsRefreshFeedback}
+            onRetryLoad={() => loadGithubAnalytics(projectId, true)}
             onRefresh={handleRefreshAnalytics}
             onAssociateRepo={handleAssociateGithubRepository}
             onMapContributor={handleMapContributor}

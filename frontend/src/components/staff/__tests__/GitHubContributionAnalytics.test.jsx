@@ -283,6 +283,24 @@ describe('GitHubContributionAnalytics UI States', () => {
     const loadingBtn = screen.getByRole('button', { name: /Refreshing\.\.\./i });
     expect(loadingBtn).toBeDisabled();
   });
+
+  it('invokes onRetryLoad when Retry is clicked on endpoint load error', () => {
+    const onRetryLoad = vi.fn();
+    const onRefresh = vi.fn();
+    render(
+      <GitHubContributionAnalytics
+        loading={false}
+        loadError="Not Found"
+        analytics={null}
+        onRetryLoad={onRetryLoad}
+        onRefresh={onRefresh}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+    expect(onRetryLoad).toHaveBeenCalledTimes(1);
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
 });
 
 describe('StaffProjectDetailView GitHub Contribution Analytics Integration', () => {
