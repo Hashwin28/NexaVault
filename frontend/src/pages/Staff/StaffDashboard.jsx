@@ -58,6 +58,7 @@ export const StaffDashboard = () => {
   const [activeTab, setActiveTabState] = useState(initial.tab);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState(initial.workspaceId);
+  const [selectedWorkspaceSubTab, setSelectedWorkspaceSubTab] = useState(initial.section);
   const [selectedProjectId, setSelectedProjectId] = useState(initial.projectId);
   const [selectedSection, setSelectedSection] = useState(initial.section);
   const [visitedTabs, setVisitedTabs] = useState(() => new Set([initial.tab]));
@@ -94,10 +95,19 @@ export const StaffDashboard = () => {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  const handleNavigate = (tab, workspaceId = null) => {
-    if (workspaceId) {
-      setSelectedWorkspaceId(workspaceId);
-      setActiveTab(tab, { workspaceId });
+  const handleNavigate = (tab, target = null) => {
+    if (target && typeof target === 'object') {
+      const { workspaceId, subTab } = target;
+      if (workspaceId) setSelectedWorkspaceId(workspaceId);
+      if (subTab) setSelectedWorkspaceSubTab(subTab);
+      setActiveTab(tab, {
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(subTab ? { section: subTab } : {}),
+      });
+    } else if (target) {
+      setSelectedWorkspaceId(target);
+      setSelectedWorkspaceSubTab(null);
+      setActiveTab(tab, { workspaceId: target });
     } else {
       setActiveTab(tab);
     }
@@ -140,6 +150,7 @@ export const StaffDashboard = () => {
               <div className={activeTab === 'workspaces' ? 'block' : 'hidden'}>
                 <StaffWorkspacesView
                   selectedWorkspaceId={selectedWorkspaceId}
+                  initialSubTab={selectedWorkspaceSubTab}
                   onSelectProject={handleSelectProject}
                 />
               </div>

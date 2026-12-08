@@ -15,7 +15,7 @@ const ProfileView = lazy(() => import('./ProfileView').then(m => ({ default: m.P
 const VALID_TABS = ['dashboard', 'workspaces', 'groups', 'projects', 'submissions', 'results', 'search', 'profile'];
 
 const parseUrlHash = () => {
-  if (typeof window === 'undefined') return { tab: 'dashboard', projectId: null, section: null };
+  if (typeof window === 'undefined') return { tab: 'dashboard', projectId: null, section: null, workspaceId: null, roundId: null };
   const rawHash = window.location.hash.replace(/^#\/?/, '');
   const [routePart, queryPart] = rawHash.split('?');
   const searchParams = new URLSearchParams(queryPart || '');
@@ -27,6 +27,8 @@ const parseUrlHash = () => {
 
   let projectId = searchParams.get('projectId') || searchParams.get('project') || null;
   let section = searchParams.get('section') || searchParams.get('tab') || null;
+  const workspaceId = searchParams.get('workspaceId') || searchParams.get('workspace') || null;
+  const roundId = searchParams.get('roundId') || searchParams.get('round') || null;
 
   if (tab === 'projects') {
     if (!projectId && segments[1] && /^\d+$/.test(segments[1])) {
@@ -37,7 +39,7 @@ const parseUrlHash = () => {
     }
   }
 
-  return { tab, projectId, section };
+  return { tab, projectId, section, workspaceId, roundId };
 };
 
 export const StudentDashboard = () => {
@@ -46,31 +48,52 @@ export const StudentDashboard = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState(initial.projectId);
   const [selectedSection, setSelectedSection] = useState(initial.section);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState(initial.workspaceId);
+  const [selectedRoundId, setSelectedRoundId] = useState(initial.roundId);
   const [visitedTabs, setVisitedTabs] = useState(() => new Set([initial.tab]));
 
-  const setActiveTab = (tab, projectId = null, section = null) => {
+  const setActiveTab = (tab, projectIdOrOpts = null, section = null) => {
     if (!VALID_TABS.includes(tab)) return;
     setActiveTabState(tab);
     setVisitedTabs(prev => new Set([...prev, tab]));
+
+    const opts = projectIdOrOpts && typeof projectIdOrOpts === 'object'
+      ? projectIdOrOpts
+      : { projectId: projectIdOrOpts, section };
+
+    if (opts.workspaceId !== undefined) {
+      setSelectedWorkspaceId(opts.workspaceId);
+    }
+    if (opts.roundId !== undefined) {
+      setSelectedRoundId(opts.roundId);
+    }
+
     if (tab === 'projects') {
-      if (projectId) setSelectedProjectId(projectId);
-      if (section) setSelectedSection(section);
-      const pid = projectId || selectedProjectId;
+      if (opts.projectId) setSelectedProjectId(opts.projectId);
+      if (opts.section) setSelectedSection(opts.section);
+      const pid = opts.projectId || selectedProjectId;
       if (pid) {
-        window.location.hash = section ? `#projects?projectId=${pid}&section=${section}` : `#projects?projectId=${pid}`;
+        window.location.hash = opts.section ? `#projects?projectId=${pid}&section=${opts.section}` : `#projects?projectId=${pid}`;
         return;
       }
     }
-    window.location.hash = `#${tab}`;
+
+    const params = new URLSearchParams();
+    if (opts.workspaceId) params.set('workspaceId', opts.workspaceId);
+    if (opts.roundId) params.set('roundId', opts.roundId);
+    const qs = params.toString();
+    window.location.hash = qs ? `#${tab}?${qs}` : `#${tab}`;
   };
 
   useEffect(() => {
     const handleHashChange = () => {
-      const { tab, projectId, section } = parseUrlHash();
+      const { tab, projectId, section, workspaceId, roundId } = parseUrlHash();
       setActiveTabState(tab);
       setVisitedTabs(prev => new Set([...prev, tab]));
       if (projectId) setSelectedProjectId(projectId);
       if (section) setSelectedSection(section);
+      if (workspaceId) setSelectedWorkspaceId(workspaceId);
+      if (roundId) setSelectedRoundId(roundId);
     };
 
     if (!window.location.hash) {
@@ -112,7 +135,11 @@ export const StudentDashboard = () => {
 
             {visitedTabs.has('workspaces') && (
               <div className={activeTab === 'workspaces' ? 'block' : 'hidden'}>
-                <WorkspacesView onNavigate={(tab, projId, sec) => setActiveTab(tab, projId, sec)} />
+                <WorkspacesView
+                  selectedWorkspaceId={selectedWorkspaceId}
+                  onSelectProject={(projId) => setActiveTab('projects', projId)}
+                  onNavigate={(tab, projId, sec) => setActiveTab(tab, projId, sec)}
+                />
               </div>
             )}
 
@@ -134,7 +161,10 @@ export const StudentDashboard = () => {
 
             {visitedTabs.has('submissions') && (
               <div className={activeTab === 'submissions' ? 'block' : 'hidden'}>
-                <SubmissionsView />
+                <SubmissionsView
+                  initialWorkspaceId={selectedWorkspaceId}
+                  initialRoundId={selectedRoundId}
+                />
               </div>
             )}
 

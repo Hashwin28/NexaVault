@@ -25,6 +25,10 @@ import { submissionApi } from '../../api/submissionApi';
 import { resultApi } from '../../api/resultApi';
 import { useAuth } from '../../context/AuthContext';
 import GitHubRepoDashboard from '../../components/common/GitHubRepoDashboard';
+import {
+  ProjectFeedbackThread,
+  getMilestoneStatusMeta,
+} from '../../components/common/ProjectFeedbackThread';
 
 const VALID_SECTIONS = ['overview', 'submissions', 'github', 'progress', 'review', 'results'];
 
@@ -703,11 +707,18 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
       {/* Top Banner / Project Switcher */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-vault-border/40">
         <div>
-          <div className="flex items-center gap-2 mb-1">
+          <div className="flex items-center gap-2 mb-1 flex-wrap">
             <span className="text-xs font-mono font-semibold text-teal-400 bg-teal-950/60 px-2.5 py-0.5 rounded border border-teal-500/30">
               {currentProject.workspace_id}
             </span>
             <span className="text-xs text-slate-400 font-sans">Group: {currentProject.group_name}</span>
+            <span
+              className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border uppercase ${
+                getMilestoneStatusMeta(currentProject.milestone_status).badgeClass
+              }`}
+            >
+              {getMilestoneStatusMeta(currentProject.milestone_status).label}
+            </span>
           </div>
           <h2 className="text-2xl font-bold text-white tracking-tight font-sans">
             {currentProject.name}
@@ -835,6 +846,16 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
               )}
             </div>
           </div>
+
+          <ProjectFeedbackThread
+            projectId={currentProject.id}
+            initialMilestoneStatus={currentProject.milestone_status}
+            onStatusChanged={(nextStatus) =>
+              setCurrentProject((prev) =>
+                prev ? { ...prev, milestone_status: nextStatus } : prev
+              )
+            }
+          />
         </div>
       )}
 

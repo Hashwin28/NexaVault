@@ -40,6 +40,10 @@ from app.schemas.workspace import (
     ReviewRoundCreate,
     ReviewRoundUpdate,
     ReviewRoundResponse,
+    DashboardDeadlineItem,
+    DashboardDeadlinesResponse,
+    DashboardNoticeItem,
+    DashboardNoticesResponse,
 )
 from app.core.permissions import (
     get_user_active_group,
@@ -313,6 +317,195 @@ def list_workspaces(
             )
         cache.set(c_key, [r.model_dump() for r in results], ttl=300, tags=[f"user:{current_user.id}", f"group:{active_group.id}"])
         return results
+
+
+def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _get_dashboard_workspace_scope(db: Session, current_user: User):
+    """
+    Resolves active (non-archived) workspaces for Student or Staff dashboard widgets.
+    Rejects Administrator role (administrators use department-scoped admin endpoints).
+    Returns (workspaces_by_id, is_staff, active_group).
+    """
+    role_lower = (current_user.role or "").lower()
+    if role_lower == "administrator":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrators do not have personal workspace deadline or notice feeds.",
+        )
+
+    if role_lower in ("staff", "teacher"):
+        staff_ws_ids = {
+            r[0]
+            for r in db.query(WorkspaceStaff.workspace_id)
+            .filter(WorkspaceStaff.user_id == current_user.id)
+            .all()
+        }
+        owned_ws_ids = {
+            r[0]
+            for r in db.query(Workspace.id)
+            .filter(Workspace.owner_id == current_user.id)
+            .all()
+        }
+        ws_ids = staff_ws_ids | owned_ws_ids
+        if not ws_ids:
+            return {}, True, None
+        workspaces = (
+            db.query(Workspace)
+            .filter(Workspace.id.in_(ws_ids), Workspace.is_archived == False)
+            .all()
+        )
+        return {ws.id: ws for ws in workspaces}, True, None
+
+    if role_lower != "student":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unsupported role for workspace dashboard feeds.",
+        )
+
+    active_group = get_user_active_group(db, current_user.id)
+    if not active_group:
+        return {}, False, None
+
+    enrollments = (
+        db.query(WorkspaceGroup)
+        .options(joinedload(WorkspaceGroup.workspace))
+        .join(Workspace, WorkspaceGroup.workspace_id == Workspace.id)
+        .filter(WorkspaceGroup.group_id == active_group.id, Workspace.is_archived == False)
+        .all()
+    )
+    ws_map = {enr.workspace.id: enr.workspace for enr in enrollments if enr.workspace}
+    return ws_map, False, active_group
+
+
+@router.get("/dashboard/deadlines", response_model=DashboardDeadlinesResponse)
+def get_dashboard_deadlines(
+    limit: int = Query(5, ge=1, le=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Returns upcoming and overdue open review-round deadlines across the user's
+    accessible (enrolled for students, managed for staff) non-archived workspaces,
+    sorted soonest-first.
+    """
+    ws_map, is_staff, active_group = _get_dashboard_workspace_scope(db, current_user)
+    if not ws_map:
+        return DashboardDeadlinesResponse(items=[], total_count=0)
+
+    ws_ids = list(ws_map.keys())
+    rounds = (
+        db.query(ReviewRound)
+        .filter(ReviewRound.workspace_id.in_(ws_ids), ReviewRound.is_open == True)
+        .order_by(ReviewRound.due_date.asc(), ReviewRound.order_index.asc())
+        .all()
+    )
+
+    project_by_ws = {}
+    submission_status_by_round = {}
+    if not is_staff and active_group:
+        projects = (
+            db.query(Project)
+            .filter(Project.workspace_id.in_(ws_ids), Project.group_id == active_group.id)
+            .all()
+        )
+        project_by_ws = {p.workspace_id: p for p in projects}
+        proj_ids = [p.id for p in projects]
+        if proj_ids:
+            submissions = (
+                db.query(Submission)
+                .options(joinedload(Submission.versions))
+                .filter(Submission.project_id.in_(proj_ids))
+                .all()
+            )
+            for sub in submissions:
+                if sub.versions:
+                    latest_v = max(sub.versions, key=lambda v: v.version_number)
+                    submission_status_by_round[sub.round_id] = latest_v.status
+
+    now_utc = datetime.now(timezone.utc)
+    total_count = len(rounds)
+    items = []
+    for r in rounds[:limit]:
+        ws = ws_map.get(r.workspace_id)
+        due_utc = _ensure_utc(r.due_date)
+        is_overdue = bool(due_utc and due_utc < now_utc)
+        proj = project_by_ws.get(r.workspace_id)
+        items.append(
+            DashboardDeadlineItem(
+                round_id=r.id,
+                round_title=r.title,
+                order_index=r.order_index,
+                due_date=due_utc or r.due_date,
+                max_score=float(r.max_score),
+                is_open=r.is_open,
+                is_overdue=is_overdue,
+                workspace_id=r.workspace_id,
+                workspace_name=ws.name if ws else r.workspace_id,
+                project_id=proj.id if proj else None,
+                submission_status=submission_status_by_round.get(r.id),
+            )
+        )
+
+    return DashboardDeadlinesResponse(items=items, total_count=total_count)
+
+
+@router.get("/dashboard/notices", response_model=DashboardNoticesResponse)
+def get_dashboard_notices(
+    limit: int = Query(5, ge=1, le=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Returns active (non-expired, non-archived) notices across the user's
+    accessible workspaces, ordered pinned-first then newest-first.
+    """
+    ws_map, _, _ = _get_dashboard_workspace_scope(db, current_user)
+    if not ws_map:
+        return DashboardNoticesResponse(items=[], total_count=0)
+
+    ws_ids = list(ws_map.keys())
+    now_utc = datetime.now(timezone.utc)
+    notices = (
+        db.query(WorkspaceNotice)
+        .options(joinedload(WorkspaceNotice.author))
+        .filter(
+            WorkspaceNotice.workspace_id.in_(ws_ids),
+            WorkspaceNotice.is_archived == False,
+            WorkspaceNotice.expires_at > now_utc,
+        )
+        .order_by(WorkspaceNotice.is_pinned.desc(), WorkspaceNotice.created_at.desc())
+        .all()
+    )
+
+    active_notices = [
+        n for n in notices if n.expires_at is None or _ensure_utc(n.expires_at) > now_utc
+    ]
+    total_count = len(active_notices)
+
+    items = []
+    for n in active_notices[:limit]:
+        ws = ws_map.get(n.workspace_id)
+        items.append(
+            DashboardNoticeItem(
+                id=n.id,
+                workspace_id=n.workspace_id,
+                workspace_name=ws.name if ws else n.workspace_id,
+                title=n.title,
+                body=n.body,
+                is_pinned=bool(n.is_pinned),
+                created_at=_ensure_utc(n.created_at) or n.created_at,
+                expires_at=_ensure_utc(n.expires_at),
+                author_name=n.author.full_name if n.author else "Staff",
+            )
+        )
+
+    return DashboardNoticesResponse(items=items, total_count=total_count)
+
 
 @router.get("/{workspace_id}")
 def get_workspace_details(

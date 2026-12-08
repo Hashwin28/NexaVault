@@ -18,7 +18,7 @@ import { workspaceApi } from '../../api/workspaceApi';
 import { projectApi } from '../../api/projectApi';
 import { submissionApi } from '../../api/submissionApi';
 
-export const SubmissionsView = () => {
+export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = null } = {}) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [group, setGroup] = useState(null);
@@ -63,10 +63,13 @@ export const SubmissionsView = () => {
       setWorkspaces(wsList);
 
       if (wsList.length > 0) {
-        const first = wsList.find(w => w.has_project) || wsList[0];
-        setSelectedWorkspace(first);
-        if (first.has_project && first.project_id) {
-          await loadProjectContext(first.id, first.project_id);
+        const preferred =
+          (initialWorkspaceId && wsList.find(w => w.id === initialWorkspaceId)) ||
+          wsList.find(w => w.has_project) ||
+          wsList[0];
+        setSelectedWorkspace(preferred);
+        if (preferred.has_project && preferred.project_id) {
+          await loadProjectContext(preferred.id, preferred.project_id, initialRoundId);
         }
       }
     } catch (err) {
@@ -76,7 +79,7 @@ export const SubmissionsView = () => {
     }
   };
 
-  const loadProjectContext = async (workspaceId, projectId) => {
+  const loadProjectContext = async (workspaceId, projectId, preferredRoundId = null) => {
     try {
       const [projData, roundsData, subsData] = await Promise.all([
         projectApi.getProject(projectId),
@@ -87,13 +90,27 @@ export const SubmissionsView = () => {
       setRounds(roundsData);
       setSubmissions(subsData);
 
-      if (roundsData.length > 0 && !selectedRoundId) {
+      const numericPref = preferredRoundId ? Number(preferredRoundId) : null;
+      if (numericPref && roundsData.some(r => r.id === numericPref)) {
+        setSelectedRoundId(numericPref);
+      } else if (roundsData.length > 0 && !selectedRoundId) {
         setSelectedRoundId(roundsData[0].id);
       }
     } catch (err) {
       console.error('Failed loading project context:', err);
     }
   };
+
+  useEffect(() => {
+    if (!initialWorkspaceId || workspaces.length === 0) return;
+    const targetWs = workspaces.find(w => w.id === initialWorkspaceId);
+    if (targetWs) {
+      setSelectedWorkspace(targetWs);
+      if (targetWs.has_project && targetWs.project_id) {
+        loadProjectContext(targetWs.id, targetWs.project_id, initialRoundId);
+      }
+    }
+  }, [initialWorkspaceId, initialRoundId]);
 
   const handleWorkspaceChange = async (wsId) => {
     const ws = workspaces.find(w => w.id === wsId);

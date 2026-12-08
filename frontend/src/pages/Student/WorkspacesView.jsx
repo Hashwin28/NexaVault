@@ -11,7 +11,7 @@ import {
 import { workspaceApi } from '../../api/workspaceApi';
 import { getMediaUrl } from '../../api/client';
 
-export const WorkspacesView = ({ onNavigate, onSelectProject }) => {
+export const WorkspacesView = ({ onNavigate, onSelectProject, selectedWorkspaceId }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [workspaces, setWorkspaces] = useState([]);
@@ -62,6 +62,15 @@ export const WorkspacesView = ({ onNavigate, onSelectProject }) => {
       // Fallback to initial ws if detailed request fails
     }
   };
+
+  useEffect(() => {
+    if (selectedWorkspaceId && workspaces.length > 0) {
+      const targetWs = workspaces.find((w) => w.id === selectedWorkspaceId);
+      if (targetWs) {
+        openWorkspaceDetail(targetWs);
+      }
+    }
+  }, [selectedWorkspaceId, workspaces]);
 
   if (loading) {
     return (

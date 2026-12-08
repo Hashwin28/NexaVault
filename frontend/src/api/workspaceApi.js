@@ -38,4 +38,8 @@ export const workspaceApi = {
   // Enrolled groups and projects inspector
   getWorkspaceGroups: (id) => apiRequest(`/workspaces/${id}/groups`),
   getWorkspaceProjects: (id) => apiRequest(`/workspaces/${id}/projects`),
+
+  // Dashboard visibility feeds (Student + Staff)
+  getDashboardDeadlines: (limit = 5) => apiRequest(`/workspaces/dashboard/deadlines?limit=${limit}`),
+  getDashboardNotices: (limit = 5) => apiRequest(`/workspaces/dashboard/notices?limit=${limit}`),
 };

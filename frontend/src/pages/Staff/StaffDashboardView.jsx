@@ -3,6 +3,10 @@ import { workspaceApi } from '../../api/workspaceApi';
 import { reviewApi } from '../../api/reviewApi';
 import { useAuth } from '../../context/AuthContext';
 import { Layers, Clock, Inbox, CheckCircle2, ArrowRight } from 'lucide-react';
+import {
+  DashboardDeadlinesWidget,
+  DashboardNoticesWidget,
+} from '../../components/common/DashboardVisibilityWidgets';
 
 export const StaffDashboardView = ({ onNavigate }) => {
   const { user } = useAuth();
@@ -144,6 +148,25 @@ export const StaffDashboardView = ({ onNavigate }) => {
             Claimed by your account
           </p>
         </div>
+      </div>
+
+      {/* Deadlines & Notices Visibility */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <DashboardDeadlinesWidget
+          role="staff"
+          limit={5}
+          onSelectDeadline={(item) =>
+            onNavigate('workspaces', { workspaceId: item.workspace_id, subTab: 'rounds' })
+          }
+          onViewAll={() => onNavigate('workspaces')}
+        />
+        <DashboardNoticesWidget
+          limit={5}
+          onSelectNotice={(notice) =>
+            onNavigate('workspaces', { workspaceId: notice.workspace_id, subTab: 'notices' })
+          }
+          onViewAll={() => onNavigate('workspaces')}
+        />
       </div>
 
       {/* Main Grid: Workspaces Summary + Quick Review Queue */}
