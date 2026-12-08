@@ -28,6 +28,8 @@ class QueueItemResponse(BaseModel):
     github_commit_sha: Optional[str] = None
     submission_notes: Optional[str] = None
     deliverable_link: Optional[str] = None
+    changelog: Optional[str] = None
+    has_previous_version: bool = False
     evaluation_verdict: Optional[str] = None
     evaluation_feedback: Optional[str] = None
     reviewed_at: Optional[datetime] = None

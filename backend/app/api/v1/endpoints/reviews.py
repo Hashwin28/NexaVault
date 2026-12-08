@@ -148,6 +148,8 @@ def get_review_queue(
                 github_commit_sha=ver.github_commit_sha,
                 submission_notes=ver.notes,
                 deliverable_link=ver.link,
+                changelog=ver.changelog,
+                has_previous_version=ver.version_number > 1,
                 evaluation_verdict=rev.status if rev else None,
                 evaluation_feedback=rev.feedback if rev else None,
                 reviewed_at=rev.completed_at if rev else None,
