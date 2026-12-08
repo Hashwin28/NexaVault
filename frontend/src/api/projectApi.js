@@ -19,6 +19,16 @@ export const projectApi = {
   getStaffProjectOversight: (projectId, options = {}) =>
     apiRequest(`/projects/${projectId}/oversight`, options),
   getUpdates: (projectId, options = {}) => apiRequest(`/projects/${projectId}/updates`, options),
+  getThread: (projectId, { limit = 20, offset = 0 } = {}, options = {}) =>
+    apiRequest(`/projects/${projectId}/thread?limit=${limit}&offset=${offset}`, options),
+  updateMilestoneStatus: (projectId, milestoneStatus, note = null) =>
+    apiRequest(`/projects/${projectId}/milestone-status`, {
+      method: 'PATCH',
+      body: {
+        milestone_status: milestoneStatus,
+        ...(note ? { note } : {}),
+      },
+    }),
   postUpdate: (projectId, contentOrObj, link = null) => {
     let body = {};
     if (typeof contentOrObj === 'object' && contentOrObj !== null) {

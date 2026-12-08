@@ -5,6 +5,10 @@ import { reviewApi } from '../../api/reviewApi';
 import { StaffResultCorrectionModal } from './StaffResultCorrectionModal';
 import GitHubRepoDashboard from '../../components/common/GitHubRepoDashboard';
 import GitHubContributionAnalytics from '../../components/staff/GitHubContributionAnalytics';
+import {
+  ProjectFeedbackThread,
+  getMilestoneStatusMeta,
+} from '../../components/common/ProjectFeedbackThread';
 
 const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: 'M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z' },
@@ -470,6 +474,15 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
               </span>
               <h2 className="text-xl font-bold text-slate-100 font-sans">{project?.name}</h2>
               <span className="text-xs font-mono text-slate-400">ID #{project?.id}</span>
+              {project?.milestone_status && (
+                <span
+                  className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border uppercase ${
+                    getMilestoneStatusMeta(project.milestone_status).badgeClass
+                  }`}
+                >
+                  {getMilestoneStatusMeta(project.milestone_status).label}
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-400 font-sans mt-0.5">
               Course: <strong className="text-slate-300">{project?.workspace_name}</strong> • Assigned Group:{' '}
@@ -576,27 +589,20 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
                 </div>
               </div>
 
-              {/* Informal Updates & Discussion */}
-              <div className="bg-[#11181C] p-6 rounded-xl border border-[#1B262E] space-y-4">
-                <h4 className="text-sm font-bold text-slate-200 font-sans">Project Updates & Activity</h4>
-                {updates.length === 0 ? (
-                  <div className="text-center py-8 text-xs font-mono text-slate-500 border border-dashed border-[#1B262E] rounded-lg">
-                    No informal activity updates posted for this project yet.
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {updates.map((u) => (
-                      <div key={u.id} className="p-3.5 bg-[#0B0F12] rounded-lg border border-[#1B262E] space-y-1.5 text-xs">
-                        <div className="flex justify-between items-center text-slate-400">
-                          <span className="font-semibold text-slate-200">{u.author_name}</span>
-                          <span className="font-mono text-[10px]">{new Date(u.created_at).toLocaleString()}</span>
-                        </div>
-                        <p className="text-slate-300 font-sans">{u.content}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              {/* Mentor–Student Feedback & Discussion Thread */}
+              {project?.id && (
+                <ProjectFeedbackThread
+                  projectId={project.id}
+                  initialMilestoneStatus={project.milestone_status}
+                  onStatusChanged={(nextStatus) =>
+                    setOversightData((prev) =>
+                      prev
+                        ? { ...prev, project: { ...prev.project, milestone_status: nextStatus } }
+                        : prev
+                    )
+                  }
+                />
+              )}
             </div>
 
             {/* Right 1 Col: Quick Roster & GitHub Glance */}

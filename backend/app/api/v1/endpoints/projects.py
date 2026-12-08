@@ -19,6 +19,8 @@ from app.schemas.project import (
     ProjectUpdateResponse,
     UpdateCommentCreate,
     UpdateCommentResponse,
+    ProjectMilestoneStatusUpdate,
+    ProjectThreadResponse,
     ProjectProgressResponse,
     ProjectProgressUpdate,
     ProjectReviewsResponse,
@@ -91,6 +93,7 @@ def build_project_response(project: Project, db: Session) -> ProjectResponse:
         members=members_list,
         github_repo_url=github_url,
         progress_percentage=prog_pct,
+        milestone_status=project.milestone_status or "IN_PROGRESS",
     )
 
 @router.post("/", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -296,6 +299,71 @@ def get_project_details(
     cache.set(c_key, res.model_dump(), ttl=120, tags=[f"project:{project_id}", f"workspace:{project.workspace_id}"])
     return res
 
+MILESTONE_STATUS_LABELS = {
+    "BLOCKED": "Blocked",
+    "IN_PROGRESS": "In Progress",
+    "READY_FOR_REVIEW": "Ready for Review",
+}
+
+
+def _require_project_thread_participant(db: Session, current_user: User, project_id: int) -> Project:
+    """
+    Strictly authorizes ONLY current team members and assigned workspace staff for project threads.
+    Administrators, other students, other teams, and unassigned staff receive 403 Forbidden.
+    """
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found.",
+        )
+
+    role = (current_user.role or "").lower()
+    if role == "student":
+        allowed = is_user_group_member(db, current_user.id, project.group_id)
+    elif role in ("staff", "teacher"):
+        allowed = is_workspace_staff(db, current_user.id, project.workspace_id)
+    else:
+        allowed = False
+
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: only team members and assigned workspace staff can access project threads.",
+        )
+    return project
+
+
+def _serialize_project_update(u: ProjectUpdate) -> ProjectUpdateResponse:
+    sorted_comments = sorted(u.comments or [], key=lambda c: (c.created_at, c.id))
+    comment_responses = [
+        UpdateCommentResponse(
+            id=c.id,
+            update_id=c.update_id,
+            author_id=c.author_id,
+            author_name=c.author.full_name if c.author else "Unknown",
+            author_role=(c.author.role if c.author else "student").lower(),
+            content=c.content,
+            created_at=c.created_at,
+        )
+        for c in sorted_comments
+    ]
+    return ProjectUpdateResponse(
+        id=u.id,
+        project_id=u.project_id,
+        author_id=u.author_id,
+        author_name=u.author.full_name if u.author else "Unknown",
+        author_role=(u.author.role if u.author else "student").lower(),
+        content=u.content,
+        link=u.link,
+        entry_type=u.entry_type or "UPDATE",
+        status_from=u.status_from,
+        status_to=u.status_to,
+        created_at=u.created_at,
+        comments=comment_responses,
+    )
+
+
 @router.get("/{project_id}/updates", response_model=List[ProjectUpdateResponse])
 def list_project_updates(
     project_id: int,
@@ -325,39 +393,57 @@ def list_project_updates(
             selectinload(ProjectUpdate.comments).joinedload(UpdateComment.author),
         )
         .filter(ProjectUpdate.project_id == project.id)
-        .order_by(ProjectUpdate.created_at.desc())
+        .order_by(ProjectUpdate.created_at.desc(), ProjectUpdate.id.desc())
         .all()
     )
 
-    results = []
-    for u in updates:
-        comment_responses = [
-            UpdateCommentResponse(
-                id=c.id,
-                update_id=c.update_id,
-                author_id=c.author_id,
-                author_name=c.author.full_name if c.author else "Unknown",
-                author_role=c.author.role if c.author else "student",
-                content=c.content,
-                created_at=c.created_at
-            )
-            for c in u.comments
-        ]
-        results.append(
-            ProjectUpdateResponse(
-                id=u.id,
-                project_id=u.project_id,
-                author_id=u.author_id,
-                author_name=u.author.full_name if u.author else "Unknown",
-                content=u.content,
-                link=u.link,
-                created_at=u.created_at,
-                comments=comment_responses
-            )
-        )
-
+    results = [_serialize_project_update(u) for u in updates]
     cache.set(c_key, [r.model_dump() for r in results], ttl=120, tags=[f"project:{project_id}:updates", f"project:{project_id}"])
     return results
+
+
+@router.get("/{project_id}/thread", response_model=ProjectThreadResponse)
+def get_project_feedback_thread(
+    project_id: int,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Paginated mentor-student project feedback thread in chronological order (oldest -> newest).
+    `offset=0` returns the latest `limit` entries in chronological order; increasing `offset`
+    loads earlier history for "Load earlier" pagination.
+    """
+    project = _require_project_thread_participant(db, current_user, project_id)
+
+    total = db.query(ProjectUpdate).filter(ProjectUpdate.project_id == project.id).count()
+    page_desc = (
+        db.query(ProjectUpdate)
+        .options(
+            joinedload(ProjectUpdate.author),
+            selectinload(ProjectUpdate.comments).joinedload(UpdateComment.author),
+        )
+        .filter(ProjectUpdate.project_id == project.id)
+        .order_by(ProjectUpdate.created_at.desc(), ProjectUpdate.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    page_chronological = list(reversed(page_desc))
+    items = [_serialize_project_update(u) for u in page_chronological]
+    has_more = (offset + len(page_desc)) < total
+
+    return ProjectThreadResponse(
+        project_id=project.id,
+        milestone_status=project.milestone_status or "IN_PROGRESS",
+        items=items,
+        total=total,
+        limit=limit,
+        offset=offset,
+        has_more=has_more,
+    )
+
 
 @router.post("/{project_id}/updates", response_model=ProjectUpdateResponse, status_code=status.HTTP_201_CREATED)
 def post_project_update(
@@ -365,24 +451,20 @@ def post_project_update(
     update_in: ProjectUpdateCreate,
     request: Request,
     db: Session = Depends(get_db),
-    current_student: User = Depends(get_current_student)
+    current_user: User = Depends(get_current_user)
 ):
     """
-    Post an informal progress update for the project.
-    Restricted to current group members of the project.
+    Post a project update or discussion entry in the project feedback thread.
+    Allowed for current team members and assigned workspace staff.
     """
-    project = db.query(Project).filter(Project.id == project_id).first()
-    if not project or not is_user_group_member(db, current_student.id, project.group_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found or access denied."
-        )
+    project = _require_project_thread_participant(db, current_user, project_id)
 
     new_update = ProjectUpdate(
         project_id=project.id,
-        author_id=current_student.id,
-        content=update_in.content.strip(),
-        link=update_in.link.strip() if update_in.link else None
+        author_id=current_user.id,
+        content=update_in.content,
+        link=update_in.link,
+        entry_type="UPDATE",
     )
     db.add(new_update)
     db.flush()
@@ -390,10 +472,11 @@ def post_project_update(
     client_ip = request.client.host if request.client else None
     log_audit(
         db=db,
-        actor_id=current_student.id,
+        actor_id=current_user.id,
         action_type="UPDATE_POSTED",
         entity_type="PROJECT_UPDATE",
         entity_id=new_update.id,
+        workspace_id=project.workspace_id,
         new_value={"project_id": project.id, "content_snippet": new_update.content[:50]},
         ip_address=client_ip
     )
@@ -406,12 +489,17 @@ def post_project_update(
         id=new_update.id,
         project_id=new_update.project_id,
         author_id=new_update.author_id,
-        author_name=current_student.full_name,
+        author_name=current_user.full_name,
+        author_role=(current_user.role or "student").lower(),
         content=new_update.content,
         link=new_update.link,
+        entry_type=new_update.entry_type,
+        status_from=None,
+        status_to=None,
         created_at=new_update.created_at,
         comments=[]
     )
+
 
 @router.post("/{project_id}/updates/{update_id}/comments", response_model=UpdateCommentResponse, status_code=status.HTTP_201_CREATED)
 def post_update_comment(
@@ -423,15 +511,10 @@ def post_update_comment(
     current_user: User = Depends(get_current_user)
 ):
     """
-    Post a comment on a project update.
-    Allowed for current group members and workspace staff.
+    Post a reply comment on a project update.
+    Allowed strictly for current group members and assigned workspace staff.
     """
-    project = db.query(Project).filter(Project.id == project_id).first()
-    if not project or not can_access_project(db, current_user.id, project):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found or access denied."
-        )
+    project = _require_project_thread_participant(db, current_user, project_id)
 
     update_obj = db.query(ProjectUpdate).filter(ProjectUpdate.id == update_id, ProjectUpdate.project_id == project.id).first()
     if not update_obj:
@@ -443,7 +526,7 @@ def post_update_comment(
     comment = UpdateComment(
         update_id=update_obj.id,
         author_id=current_user.id,
-        content=comment_in.content.strip()
+        content=comment_in.content
     )
     db.add(comment)
     db.flush()
@@ -455,6 +538,7 @@ def post_update_comment(
         action_type="COMMENT_POSTED",
         entity_type="UPDATE_COMMENT",
         entity_id=comment.id,
+        workspace_id=project.workspace_id,
         new_value={"update_id": update_obj.id, "project_id": project.id},
         ip_address=client_ip
     )
@@ -468,10 +552,90 @@ def post_update_comment(
         update_id=comment.update_id,
         author_id=comment.author_id,
         author_name=current_user.full_name,
-        author_role=current_user.role,
+        author_role=(current_user.role or "student").lower(),
         content=comment.content,
         created_at=comment.created_at
     )
+
+
+@router.patch("/{project_id}/milestone-status")
+def update_project_milestone_status(
+    project_id: int,
+    payload: ProjectMilestoneStatusUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Updates the lightweight project milestone status (BLOCKED, IN_PROGRESS, READY_FOR_REVIEW).
+    Both current team members and assigned workspace staff may update status.
+    Records an immutable STATUS_CHANGE event in the project feedback thread history.
+    """
+    project = _require_project_thread_participant(db, current_user, project_id)
+
+    old_status = project.milestone_status or "IN_PROGRESS"
+    new_status = payload.milestone_status
+
+    if old_status == new_status and not payload.note:
+        return {
+            "project_id": project.id,
+            "milestone_status": new_status,
+            "event": None,
+        }
+
+    old_label = MILESTONE_STATUS_LABELS.get(old_status, old_status)
+    new_label = MILESTONE_STATUS_LABELS.get(new_status, new_status)
+    event_text = f"Status changed from {old_label} to {new_label}"
+    if payload.note:
+        event_text = f"{event_text}: {payload.note}"
+
+    project.milestone_status = new_status
+    event_entry = ProjectUpdate(
+        project_id=project.id,
+        author_id=current_user.id,
+        content=event_text,
+        entry_type="STATUS_CHANGE",
+        status_from=old_status,
+        status_to=new_status,
+    )
+    db.add(event_entry)
+    db.flush()
+
+    client_ip = request.client.host if request.client else None
+    log_audit(
+        db=db,
+        actor_id=current_user.id,
+        action_type="PROJECT_MILESTONE_STATUS_UPDATED",
+        entity_type="PROJECT",
+        entity_id=project.id,
+        workspace_id=project.workspace_id,
+        old_value={"milestone_status": old_status},
+        new_value={"milestone_status": new_status, "note": payload.note},
+        ip_address=client_ip,
+    )
+
+    db.commit()
+    db.refresh(event_entry)
+    invalidate_project(project.id, project.workspace_id)
+
+    return {
+        "project_id": project.id,
+        "milestone_status": new_status,
+        "event": ProjectUpdateResponse(
+            id=event_entry.id,
+            project_id=event_entry.project_id,
+            author_id=event_entry.author_id,
+            author_name=current_user.full_name,
+            author_role=(current_user.role or "student").lower(),
+            content=event_entry.content,
+            link=None,
+            entry_type="STATUS_CHANGE",
+            status_from=old_status,
+            status_to=new_status,
+            created_at=event_entry.created_at,
+            comments=[],
+        ),
+    }
 
 from app.services.github_analytics_service import (
     InvalidGithubRepoUrlError,
