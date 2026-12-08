@@ -6,12 +6,47 @@ collaborative commentary, and aggregated project status representations.
 """
 
 from datetime import datetime
-from typing import Optional, List
-from pydantic import BaseModel, Field, ConfigDict
+from typing import Optional, List, Literal
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+
+MAX_THREAD_MESSAGE_LENGTH = 2000
+MAX_LINK_LENGTH = 500
+MilestoneStatusType = Literal["BLOCKED", "IN_PROGRESS", "READY_FOR_REVIEW"]
+
+
+def _validate_non_empty_message(v: str, max_len: int = MAX_THREAD_MESSAGE_LENGTH) -> str:
+    if not isinstance(v, str):
+        raise ValueError("Message must be text.")
+    cleaned = v.strip()
+    if not cleaned:
+        raise ValueError("Message cannot be empty or whitespace only.")
+    if len(cleaned) > max_len:
+        raise ValueError(f"Message cannot exceed {max_len} characters.")
+    return cleaned
+
+
+def _validate_optional_http_link(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    cleaned = v.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_LINK_LENGTH:
+        raise ValueError(f"Link cannot exceed {MAX_LINK_LENGTH} characters.")
+    lowered = cleaned.lower()
+    if not (lowered.startswith("http://") or lowered.startswith("https://")):
+        raise ValueError("Link must start with http:// or https://.")
+    return cleaned
+
 
 class UpdateCommentCreate(BaseModel):
     """Payload schema for submitting a discussion comment on a project update."""
-    content: str = Field(..., min_length=1, description="Comment content")
+    content: str = Field(..., min_length=1, max_length=MAX_THREAD_MESSAGE_LENGTH, description="Comment content")
+
+    @field_validator("content")
+    @classmethod
+    def check_content(cls, v: str) -> str:
+        return _validate_non_empty_message(v, MAX_THREAD_MESSAGE_LENGTH)
 
 class UpdateCommentResponse(BaseModel):
     id: int
@@ -25,20 +60,61 @@ class UpdateCommentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 class ProjectUpdateCreate(BaseModel):
-    content: str = Field(..., min_length=1, description="Update note content")
-    link: Optional[str] = Field(None, description="Optional external link or reference")
+    content: str = Field(..., min_length=1, max_length=MAX_THREAD_MESSAGE_LENGTH, description="Update note content")
+    link: Optional[str] = Field(None, max_length=MAX_LINK_LENGTH, description="Optional external link or reference")
+
+    @field_validator("content")
+    @classmethod
+    def check_content(cls, v: str) -> str:
+        return _validate_non_empty_message(v, MAX_THREAD_MESSAGE_LENGTH)
+
+    @field_validator("link")
+    @classmethod
+    def check_link(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_optional_http_link(v)
 
 class ProjectUpdateResponse(BaseModel):
     id: int
     project_id: int
     author_id: int
     author_name: str
+    author_role: str = "student"
     content: str
     link: Optional[str] = None
+    entry_type: str = "UPDATE"
+    status_from: Optional[str] = None
+    status_to: Optional[str] = None
     created_at: datetime
     comments: List[UpdateCommentResponse] = []
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ProjectMilestoneStatusUpdate(BaseModel):
+    milestone_status: MilestoneStatusType
+    note: Optional[str] = Field(None, max_length=500, description="Optional reason or context for status change")
+
+    @field_validator("note")
+    @classmethod
+    def check_note(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > 500:
+            raise ValueError("Status note cannot exceed 500 characters.")
+        return cleaned
+
+
+class ProjectThreadResponse(BaseModel):
+    project_id: int
+    milestone_status: str = "IN_PROGRESS"
+    items: List[ProjectUpdateResponse] = []
+    total: int = 0
+    limit: int = 20
+    offset: int = 0
+    has_more: bool = False
 
 class ProjectCreate(BaseModel):
     workspace_id: str = Field(..., min_length=1, max_length=100, description="Workspace ID")
@@ -64,6 +140,7 @@ class ProjectResponse(BaseModel):
     members: List[ProjectMemberInfo] = []
     github_repo_url: Optional[str] = None
     progress_percentage: Optional[float] = 0.0
+    milestone_status: str = "IN_PROGRESS"
 
     model_config = ConfigDict(from_attributes=True)
 

@@ -26,6 +26,7 @@ class Project(Base):
     custom_progress = Column(Float, nullable=True)
     progress_updated_at = Column(DateTime(timezone=True), nullable=True)
     progress_updated_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    milestone_status = Column(String(32), nullable=False, server_default="IN_PROGRESS", default="IN_PROGRESS")
 
     # Relationships
     workspace = relationship("Workspace", back_populates="projects")
@@ -51,6 +52,9 @@ class ProjectUpdate(Base):
     author_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     content = Column(Text, nullable=False)
     link = Column(Text, nullable=True)
+    entry_type = Column(String(32), nullable=False, server_default="UPDATE", default="UPDATE")
+    status_from = Column(String(32), nullable=True)
+    status_to = Column(String(32), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     project = relationship("Project", back_populates="updates")

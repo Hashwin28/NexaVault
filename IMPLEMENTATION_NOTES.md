@@ -66,3 +66,56 @@
 ### Assumptions & Limitations
 - **Deadlines scope:** Shows open (`is_open == True`) review rounds in non-archived workspaces, sorted `due_date ASC`, flagging `due_date < now_utc` as Overdue. Closed rounds (`is_open == False`) are excluded.
 - **Unverified in this environment:** Live browser rendering at mobile/tablet/desktop widths against a running backend server was not executed via headless browser here; responsive Tailwind breakpoints (`grid-cols-1 lg:grid-cols-2`, `flex-col sm:flex-row`) were verified via code inspection and `vite build`.
+
+---
+
+## Feature 2 Checkpoint — Mentor–Student Project Feedback Threads
+
+### Files Changed
+- `backend/app/models/project.py` — Added `Project.milestone_status` (default `"IN_PROGRESS"`) and `ProjectUpdate.entry_type`, `status_from`, `status_to`.
+- `backend/alembic/versions/k1l2m3n4o5p6_add_project_milestone_status_and_thread_events.py` — Backward-compatible Alembic migration revising `j0k1l2m3n4o5`.
+- `backend/app/schemas/project.py` — Added whitespace trimming, non-empty check, `2000`-char cap, `http://`/`https://` link validation on `ProjectUpdateCreate` & `UpdateCommentCreate`; added `author_role`, `entry_type`, `status_from`, `status_to` to `ProjectUpdateResponse`, `milestone_status` to `ProjectResponse`, plus `ProjectMilestoneStatusUpdate` and `ProjectThreadResponse`.
+- `backend/app/api/v1/endpoints/projects.py` — Added `_require_project_thread_participant` (strict `403` for non-team/non-assigned-staff/admins), `GET /{project_id}/thread` (paginated chronological feed for "load earlier"), `PATCH /{project_id}/milestone-status` (recording `STATUS_CHANGE` events), and enabled both students and assigned staff to post updates/replies.
+- `backend/tests/test_project_feedback_threads.py` — Added 3 backend tests covering full Student↔Staff thread + milestone status workflow, full authorization matrix (`401`/`403`), input validation, and pagination.
+- `frontend/src/api/projectApi.js` — Added `getThread` and `updateMilestoneStatus`.
+- `frontend/src/components/common/ProjectFeedbackThread.jsx` — Shared chronological thread component with role badges (`Student`/`Staff`), milestone status switcher (`Blocked`, `In Progress`, `Ready for Review`), inline `STATUS_CHANGE` events, nested replies, "Load earlier messages" pagination, and loading/empty/error (+ Retry) states.
+- `frontend/src/components/common/__tests__/ProjectFeedbackThread.test.jsx` — Added 3 Vitest + RTL tests covering chronological rendering, XSS-safe text rendering, load earlier, posting, inline replies, status changes, and error retry.
+- `frontend/src/pages/Student/ProjectsView.jsx` & `frontend/src/pages/Staff/StaffProjectDetailView.jsx` — Integrated milestone status badge and `ProjectFeedbackThread` directly inside the existing Overview tab.
+
+### Database Changes
+- Added `projects.milestone_status` (`VARCHAR(32)`, `NOT NULL`, server default `'IN_PROGRESS'`) and `project_updates.entry_type` (`VARCHAR(32)`, `NOT NULL`, server default `'UPDATE'`), `status_from` (`VARCHAR(32)`, nullable), `status_to` (`VARCHAR(32)`, nullable) in `k1l2m3n4o5p6_add_project_milestone_status_and_thread_events.py`.
+
+### Tests Added & Results vs. Baseline
+- **Backend:** `tests/test_project_feedback_threads.py` (3/3 passed) + isolated regression suites (`test_dashboard_visibility.py`, `test_admin_auth_and_rbac.py`, `test_administrator_role.py`, `test_github_contribution_analytics.py`, `test_cache_layer.py`, `test_phase1_security_hardening.py`, `test_shared_kernel_and_outbox.py`) = **116 passed, 0 failed** in 45.30s.
+- **Frontend:** `npm test` (`vitest run`) = **3 test files passed, 17 tests passed** (3 new tests in `ProjectFeedbackThread.test.jsx`); `npm run build` passed (`1639 modules transformed` in 10.55s).
+
+### Assumptions & Limitations
+- **Status update authority:** Both current team members and assigned workspace staff may change `milestone_status` (`BLOCKED`, `IN_PROGRESS`, `READY_FOR_REVIEW`); other teams, other staff, and administrators are blocked (`403`).
+- **Migration note:** On a live PostgreSQL database, run `alembic upgrade head` before starting the updated backend so the new columns exist.
+
+---
+
+## Feature 3 Checkpoint — Revision Comparison & Resubmission Workflow
+
+### Files Changed
+- `backend/app/models/review.py` — Added `SubmissionVersion.changelog` and `SubmissionVersion.readiness_checklist` (version history already preserved via `SubmissionVersion.version_number`).
+- `backend/alembic/versions/l2m3n4o5p6q7_add_submission_changelog_and_checklist.py` — Backward-compatible Alembic migration revising `k1l2m3n4o5p6`.
+- `backend/app/schemas/submission.py` & `backend/app/schemas/review.py` — Added `ReadinessChecklistInput`, `RevisionFieldDiff`, `RevisionComparisonVersionSummary`, `SubmissionComparisonResponse`, `MAX_CHANGELOG_LENGTH=1500`, `http://`/`https://` URL validation, and `changelog`/`has_previous_version` on `QueueItemResponse`.
+- `backend/app/api/v1/endpoints/submissions.py` & `reviews.py` — Enforced server-side resubmission checklist + changelog validation on `POST /projects/{project_id}/rounds/{round_id}/submissions` and `POST /submissions/{submission_id}/submit`; added `GET /submissions/{submission_id}/compare` with strict team/workspace staff authorization (`403`), status trail, and field diffs; fixed naive-vs-aware `due_date` comparison in `submissions.py`.
+- `backend/tests/test_revision_resubmission.py` — Added 2 comprehensive backend tests covering the full submit → revision requested → checklist/changelog validation → resubmit → compare → re-evaluate lifecycle, version preservation, unpublished score privacy, and authorization matrix (`401`/`403`).
+- `frontend/src/api/submissionApi.js` — Added `changelog`/`readiness_checklist` payload support and `compareSubmission`.
+- `frontend/src/components/common/RevisionComparisonPanel.jsx` — Shared revision comparison & status trail component with collapsed unchanged fields toggle, missing-field labels, version selectors for >2 revisions, and loading/empty/error (+ Retry) states.
+- `frontend/src/components/common/__tests__/RevisionComparisonPanel.test.jsx` — Added 3 Vitest + RTL tests.
+- `frontend/src/pages/Student/SubmissionsView.jsx` — Added prominent revision feedback banner above the resubmission form, changelog input (1500-char limit), 4-item readiness checklist, and expandable revision comparison per round.
+- `frontend/src/pages/Staff/StaffReviewQueueView.jsx` — Embedded `RevisionComparisonPanel` and student changelog inside the staff evaluation modal for resubmissions.
+
+### Database Changes
+- Added `submission_versions.changelog` (`TEXT`, nullable) and `submission_versions.readiness_checklist` (`JSON`, nullable) in `l2m3n4o5p6q7_add_submission_changelog_and_checklist.py`.
+
+### Tests Added & Results vs. Baseline
+- **Backend:** `tests/test_revision_resubmission.py` (2/2 passed) + isolated regression suites = **118 passed, 0 failed** in 47.65s.
+- **Frontend:** `npm test` (`vitest run`) = **4 test files passed, 20 tests passed** (3 new tests in `RevisionComparisonPanel.test.jsx`); `npm run build` passed (`1640 modules transformed` in 8.38s).
+
+### Assumptions & Limitations
+- **Resubmission trigger:** Any non-draft submission when at least one prior non-draft `SubmissionVersion` exists for the same `(project_id, round_id)` requires all 4 checklist items and a non-empty changelog; drafts can still be saved freely without completing the checklist.
+- **Migration note:** Run `alembic upgrade head` on live PostgreSQL before deploying.

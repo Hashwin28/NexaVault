@@ -17,6 +17,7 @@ import { groupApi } from '../../api/groupApi';
 import { workspaceApi } from '../../api/workspaceApi';
 import { projectApi } from '../../api/projectApi';
 import { submissionApi } from '../../api/submissionApi';
+import { RevisionComparisonPanel } from '../../components/common/RevisionComparisonPanel';
 
 export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = null } = {}) => {
   const [loading, setLoading] = useState(true);
@@ -35,6 +36,15 @@ export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = nu
   const [subNotes, setSubNotes] = useState('');
   const [subLink, setSubLink] = useState('');
   const [subCommitSha, setSubCommitSha] = useState('');
+  const [subChangelog, setSubChangelog] = useState('');
+  const [checklist, setChecklist] = useState({
+    addressed_feedback: false,
+    links_accessible: false,
+    commit_up_to_date: false,
+    changes_summarized: false,
+  });
+  const [formError, setFormError] = useState(null);
+  const [expandedCompareRoundId, setExpandedCompareRoundId] = useState(null);
   const [isDraftMode, setIsDraftMode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmModal, setConfirmModal] = useState(null); // { type: 'finalize', versionId, roundId }
@@ -127,13 +137,41 @@ export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = nu
 
   const canSubmit = group && (group.members?.length || 0) >= 2;
 
+  const selectedRoundSubmission = submissions.find((s) => s.round_id === Number(selectedRoundId));
+  const selectedRoundNonDraftVersions = (selectedRoundSubmission?.versions || []).filter(
+    (v) => v.status !== 'DRAFT'
+  );
+  const latestSelectedRoundVersion =
+    selectedRoundNonDraftVersions.length > 0
+      ? selectedRoundNonDraftVersions[selectedRoundNonDraftVersions.length - 1]
+      : null;
+  const isResubmission = selectedRoundNonDraftVersions.length > 0;
+  const isRevisionRequested = latestSelectedRoundVersion?.status === 'REVISION_REQUESTED';
+  const isChecklistComplete =
+    checklist.addressed_feedback &&
+    checklist.links_accessible &&
+    checklist.commit_up_to_date &&
+    checklist.changes_summarized;
+
   const handleCreateOrDraftSubmission = async (e) => {
     e.preventDefault();
     if (!project || !selectedRoundId) return;
+    setFormError(null);
 
     if (!canSubmit) {
-      alert('Submissions require at least 2 active group members.');
+      setFormError('Submissions require at least 2 active group members.');
       return;
+    }
+
+    if (!isDraftMode && isResubmission) {
+      if (!isChecklistComplete) {
+        setFormError('Please complete all readiness checklist items before resubmitting.');
+        return;
+      }
+      if (!subChangelog.trim()) {
+        setFormError('Please provide a brief summary of changes (changelog) before resubmitting.');
+        return;
+      }
     }
 
     setSubmitting(true);
@@ -142,17 +180,32 @@ export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = nu
         notes: subNotes || null,
         link: subLink || null,
         githubCommitSha: subCommitSha || null,
+        changelog: isResubmission ? subChangelog.trim() || null : null,
+        readinessChecklist: isResubmission ? checklist : null,
         isDraft: isDraftMode
       });
-      setActionSuccess(isDraftMode ? 'Draft version saved successfully.' : 'Deliverable submitted successfully.');
+      setActionSuccess(
+        isDraftMode
+          ? 'Draft version saved successfully.'
+          : isResubmission
+          ? 'Revised deliverable resubmitted for re-evaluation.'
+          : 'Deliverable submitted successfully.'
+      );
       setSubNotes('');
       setSubLink('');
       setSubCommitSha('');
+      setSubChangelog('');
+      setChecklist({
+        addressed_feedback: false,
+        links_accessible: false,
+        commit_up_to_date: false,
+        changes_summarized: false,
+      });
       // Reload submissions
       const refreshedSubs = await submissionApi.getSubmissions(project.id);
       setSubmissions(refreshedSubs);
     } catch (err) {
-      alert(err.message || 'Failed to create submission');
+      setFormError(err.message || 'Failed to create submission');
     } finally {
       setSubmitting(false);
     }
@@ -279,16 +332,62 @@ export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = nu
             </div>
           </div>
 
+          {/* Prominent Revision Feedback Callout Above Resubmission Form */}
+          {isRevisionRequested && latestSelectedRoundVersion?.feedback && (
+            <div
+              role="region"
+              aria-label="Revision Requested Feedback"
+              data-testid="revision-feedback-banner"
+              className="p-5 rounded-2xl bg-amber-950/30 border border-amber-500/40 space-y-2 shadow-card-subtle"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-amber-300 font-bold text-xs uppercase font-mono tracking-wider">
+                  <AlertTriangle size={15} />
+                  <span>Revision Requested on v{latestSelectedRoundVersion.version_number}</span>
+                </div>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {latestSelectedRoundVersion.reviewer_name || 'Faculty'}
+                  {latestSelectedRoundVersion.reviewed_at &&
+                    ` · ${new Date(latestSelectedRoundVersion.reviewed_at).toLocaleString()}`}
+                </span>
+              </div>
+              <p className="text-xs text-amber-100 whitespace-pre-wrap leading-relaxed">
+                {latestSelectedRoundVersion.feedback}
+              </p>
+            </div>
+          )}
+
           {/* Deliverable Submission Form Card */}
           <div className="bg-vault-surface border border-vault-border/60 rounded-2xl p-6 space-y-5 shadow-card-subtle">
             <div className="border-b border-vault-border/40 pb-4">
               <h2 className="text-base font-bold text-white font-sans">
-                Submit Milestone Deliverable
+                {isResubmission ? 'Resubmit Revised Deliverable' : 'Submit Milestone Deliverable'}
               </h2>
               <p className="text-xs text-slate-400 font-sans mt-0.5">
-                Upload your latest implementation links, GitHub commit hash, and summary notes for the selected review round.
+                {isResubmission
+                  ? 'Previous versions are preserved automatically. Summarize your changes and confirm readiness before resubmitting.'
+                  : 'Upload your latest implementation links, GitHub commit hash, and summary notes for the selected review round.'}
               </p>
             </div>
+
+            {formError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-2"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertCircle size={14} className="shrink-0" />
+                  <span>{formError}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFormError(null)}
+                  className="text-rose-400 hover:text-rose-200 font-bold"
+                >
+                  ×
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleCreateOrDraftSubmission} className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -352,6 +451,57 @@ export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = nu
                   className="w-full bg-vault-canvas border border-vault-border rounded-lg px-3 py-2 text-xs text-slate-200 font-sans focus:outline-none focus:border-teal-500 leading-relaxed"
                 />
               </div>
+
+              {/* Resubmission Changelog & Readiness Checklist */}
+              {isResubmission && (
+                <div className="p-4 rounded-xl bg-vault-canvas/70 border border-amber-500/30 space-y-4">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="resub-changelog" className="text-xs font-mono text-amber-300 uppercase font-semibold">
+                        Summary of Changes (Changelog)
+                      </label>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {subChangelog.trim().length}/1500
+                      </span>
+                    </div>
+                    <textarea
+                      id="resub-changelog"
+                      rows={2}
+                      maxLength={1500}
+                      placeholder="Describe what you updated to address the revision feedback..."
+                      value={subChangelog}
+                      onChange={(e) => setSubChangelog(e.target.value)}
+                      className="w-full bg-vault-surface border border-vault-border rounded-lg px-3 py-2 text-xs text-slate-200 font-sans focus:outline-none focus:border-teal-500"
+                    />
+                  </div>
+
+                  <fieldset className="space-y-2">
+                    <legend className="text-xs font-mono text-slate-300 uppercase font-semibold">
+                      Resubmission Readiness Checklist
+                    </legend>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-300">
+                      {[
+                        ['addressed_feedback', 'Addressed all staff revision feedback'],
+                        ['links_accessible', 'Verified deliverable links are accessible'],
+                        ['commit_up_to_date', 'Updated commit reference for latest code'],
+                        ['changes_summarized', 'Summarized all changes in changelog'],
+                      ].map(([key, label]) => (
+                        <label key={key} className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checklist[key]}
+                            onChange={(e) =>
+                              setChecklist((prev) => ({ ...prev, [key]: e.target.checked }))
+                            }
+                            className="rounded bg-vault-surface border-vault-border text-teal-500 focus:ring-0"
+                          />
+                          <span>{label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                </div>
+              )}
 
               {/* Action Buttons */}
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pt-3 border-t border-vault-border/40">
@@ -430,17 +580,36 @@ export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = nu
                         )}
                       </div>
 
-                      <div className="sm:text-right text-left shrink-0 font-mono text-xs pt-2 sm:pt-0 border-t sm:border-t-0 border-vault-border/20">
+                      <div className="sm:text-right text-left shrink-0 font-mono text-xs pt-2 sm:pt-0 border-t sm:border-t-0 border-vault-border/20 space-y-1">
                         <div className="flex sm:justify-end items-center gap-1.5">
                           <span className="text-slate-400">Max Score:</span>
                           <span className="font-bold text-white">{round.max_score} marks</span>
                         </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5 flex sm:justify-end items-center gap-1">
+                        <div className="text-[11px] text-slate-400 flex sm:justify-end items-center gap-1">
                           <Calendar size={11} />
                           <span>Due: {new Date(round.due_date).toLocaleDateString()}</span>
                         </div>
+                        {subForRound && versions.filter((v) => v.status !== 'DRAFT').length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedCompareRoundId((prev) =>
+                                prev === round.id ? null : round.id
+                              )
+                            }
+                            className="text-[11px] text-teal-400 hover:text-teal-300 underline"
+                          >
+                            {expandedCompareRoundId === round.id
+                              ? 'Hide Revision Comparison'
+                              : 'Compare Revisions'}
+                          </button>
+                        )}
                       </div>
                     </div>
+
+                    {expandedCompareRoundId === round.id && subForRound && (
+                      <RevisionComparisonPanel submissionId={subForRound.id} />
+                    )}
 
                     {/* Versions Timeline for this round */}
                     {versions.length === 0 ? (
@@ -496,6 +665,15 @@ export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = nu
                               <p className="text-slate-200 font-sans leading-relaxed text-xs">
                                 {v.notes}
                               </p>
+                            )}
+
+                            {v.changelog && (
+                              <div className="p-2.5 rounded-lg bg-vault-surface/80 border border-vault-border text-[11px] space-y-0.5">
+                                <span className="font-mono text-teal-400 uppercase font-semibold block">
+                                  Summary of Changes:
+                                </span>
+                                <p className="text-slate-200 whitespace-pre-wrap">{v.changelog}</p>
+                              </div>
                             )}
 
                             <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-vault-border/30 text-[11px]">
