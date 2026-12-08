@@ -63,6 +63,8 @@ class SubmissionVersion(Base):
     notes = Column(Text, nullable=True)
     link = Column(Text, nullable=True)
     github_commit_sha = Column(String(100), nullable=True)
+    changelog = Column(Text, nullable=True)
+    readiness_checklist = Column(JSONType, nullable=True)
     is_late = Column(Boolean, default=False, nullable=False)
     submitted_at = Column(DateTime(timezone=True), nullable=True)
     roster_snapshot = Column(JSONType, default=list, nullable=False)  # [{user_id, full_name, email}]

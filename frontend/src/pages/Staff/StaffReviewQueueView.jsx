@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { reviewApi } from '../../api/reviewApi';
 import { useAuth } from '../../context/AuthContext';
+import { RevisionComparisonPanel } from '../../components/common/RevisionComparisonPanel';
 
 export const StaffReviewQueueView = () => {
   const { user } = useAuth();
@@ -512,7 +513,19 @@ export const StaffReviewQueueView = () => {
                   <p className="text-slate-300 whitespace-pre-wrap">{selectedVersion.submission_notes}</p>
                 </div>
               )}
+
+              {selectedVersion.changelog && (
+                <div className="pt-2 border-t border-[#1B262E]">
+                  <span className="font-mono text-teal-400 block mb-1">Student Changelog:</span>
+                  <p className="text-slate-200 whitespace-pre-wrap">{selectedVersion.changelog}</p>
+                </div>
+              )}
             </div>
+
+            {/* Revision Comparison (for resubmissions) */}
+            {(selectedVersion.version_number > 1 || selectedVersion.has_previous_version) && (
+              <RevisionComparisonPanel submissionId={selectedVersion.submission_id} />
+            )}
 
             {/* Evaluation Form */}
             <form onSubmit={handleSubmitEvaluation} className="space-y-5">

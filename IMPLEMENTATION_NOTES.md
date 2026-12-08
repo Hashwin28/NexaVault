@@ -92,3 +92,30 @@
 ### Assumptions & Limitations
 - **Status update authority:** Both current team members and assigned workspace staff may change `milestone_status` (`BLOCKED`, `IN_PROGRESS`, `READY_FOR_REVIEW`); other teams, other staff, and administrators are blocked (`403`).
 - **Migration note:** On a live PostgreSQL database, run `alembic upgrade head` before starting the updated backend so the new columns exist.
+
+---
+
+## Feature 3 Checkpoint — Revision Comparison & Resubmission Workflow
+
+### Files Changed
+- `backend/app/models/review.py` — Added `SubmissionVersion.changelog` and `SubmissionVersion.readiness_checklist` (version history already preserved via `SubmissionVersion.version_number`).
+- `backend/alembic/versions/l2m3n4o5p6q7_add_submission_changelog_and_checklist.py` — Backward-compatible Alembic migration revising `k1l2m3n4o5p6`.
+- `backend/app/schemas/submission.py` & `backend/app/schemas/review.py` — Added `ReadinessChecklistInput`, `RevisionFieldDiff`, `RevisionComparisonVersionSummary`, `SubmissionComparisonResponse`, `MAX_CHANGELOG_LENGTH=1500`, `http://`/`https://` URL validation, and `changelog`/`has_previous_version` on `QueueItemResponse`.
+- `backend/app/api/v1/endpoints/submissions.py` & `reviews.py` — Enforced server-side resubmission checklist + changelog validation on `POST /projects/{project_id}/rounds/{round_id}/submissions` and `POST /submissions/{submission_id}/submit`; added `GET /submissions/{submission_id}/compare` with strict team/workspace staff authorization (`403`), status trail, and field diffs; fixed naive-vs-aware `due_date` comparison in `submissions.py`.
+- `backend/tests/test_revision_resubmission.py` — Added 2 comprehensive backend tests covering the full submit → revision requested → checklist/changelog validation → resubmit → compare → re-evaluate lifecycle, version preservation, unpublished score privacy, and authorization matrix (`401`/`403`).
+- `frontend/src/api/submissionApi.js` — Added `changelog`/`readiness_checklist` payload support and `compareSubmission`.
+- `frontend/src/components/common/RevisionComparisonPanel.jsx` — Shared revision comparison & status trail component with collapsed unchanged fields toggle, missing-field labels, version selectors for >2 revisions, and loading/empty/error (+ Retry) states.
+- `frontend/src/components/common/__tests__/RevisionComparisonPanel.test.jsx` — Added 3 Vitest + RTL tests.
+- `frontend/src/pages/Student/SubmissionsView.jsx` — Added prominent revision feedback banner above the resubmission form, changelog input (1500-char limit), 4-item readiness checklist, and expandable revision comparison per round.
+- `frontend/src/pages/Staff/StaffReviewQueueView.jsx` — Embedded `RevisionComparisonPanel` and student changelog inside the staff evaluation modal for resubmissions.
+
+### Database Changes
+- Added `submission_versions.changelog` (`TEXT`, nullable) and `submission_versions.readiness_checklist` (`JSON`, nullable) in `l2m3n4o5p6q7_add_submission_changelog_and_checklist.py`.
+
+### Tests Added & Results vs. Baseline
+- **Backend:** `tests/test_revision_resubmission.py` (2/2 passed) + isolated regression suites = **118 passed, 0 failed** in 47.65s.
+- **Frontend:** `npm test` (`vitest run`) = **4 test files passed, 20 tests passed** (3 new tests in `RevisionComparisonPanel.test.jsx`); `npm run build` passed (`1640 modules transformed` in 8.38s).
+
+### Assumptions & Limitations
+- **Resubmission trigger:** Any non-draft submission when at least one prior non-draft `SubmissionVersion` exists for the same `(project_id, round_id)` requires all 4 checklist items and a non-empty changelog; drafts can still be saved freely without completing the checklist.
+- **Migration note:** Run `alembic upgrade head` on live PostgreSQL before deploying.
