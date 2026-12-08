@@ -15,6 +15,10 @@ import { groupApi } from '../../api/groupApi';
 import { workspaceApi } from '../../api/workspaceApi';
 import { resultApi } from '../../api/resultApi';
 import { useAuth } from '../../context/AuthContext';
+import {
+  DashboardDeadlinesWidget,
+  DashboardNoticesWidget,
+} from '../../components/common/DashboardVisibilityWidgets';
 
 export const DashboardView = ({ onNavigate }) => {
   const { user } = useAuth();
@@ -188,6 +192,30 @@ export const DashboardView = ({ onNavigate }) => {
               : 'No results released yet'}
           </p>
         </div>
+      </div>
+
+      {/* Deadlines & Notices Visibility */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <DashboardDeadlinesWidget
+          role="student"
+          limit={5}
+          onSelectDeadline={(item) =>
+            item.project_id
+              ? onNavigate('submissions', {
+                  workspaceId: item.workspace_id,
+                  roundId: String(item.round_id),
+                })
+              : onNavigate('workspaces', { workspaceId: item.workspace_id })
+          }
+          onViewAll={() => onNavigate('submissions')}
+        />
+        <DashboardNoticesWidget
+          limit={5}
+          onSelectNotice={(notice) =>
+            onNavigate('workspaces', { workspaceId: notice.workspace_id })
+          }
+          onViewAll={() => onNavigate('workspaces')}
+        />
       </div>
 
       {/* Main Operations Split */}

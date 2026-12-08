@@ -172,3 +172,43 @@ class WorkspaceStudentResponse(BaseModel):
     review_rounds: List[ReviewRoundResponse] = []
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class DashboardDeadlineItem(BaseModel):
+    round_id: int
+    round_title: str
+    order_index: int
+    due_date: datetime
+    max_score: float
+    is_open: bool
+    is_overdue: bool
+    workspace_id: str
+    workspace_name: str
+    project_id: Optional[int] = None
+    submission_status: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class DashboardDeadlinesResponse(BaseModel):
+    items: List[DashboardDeadlineItem] = []
+    total_count: int = 0
+
+
+class DashboardNoticeItem(BaseModel):
+    id: int
+    workspace_id: str
+    workspace_name: str
+    title: str
+    body: str
+    is_pinned: bool
+    created_at: datetime
+    expires_at: Optional[datetime] = None
+    author_name: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class DashboardNoticesResponse(BaseModel):
+    items: List[DashboardNoticeItem] = []
+    total_count: int = 0

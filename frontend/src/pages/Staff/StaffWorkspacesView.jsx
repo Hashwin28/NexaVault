@@ -3,7 +3,7 @@ import { workspaceApi } from '../../api/workspaceApi';
 import { getMediaUrl } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 
-export const StaffWorkspacesView = ({ selectedWorkspaceId, onSelectProject }) => {
+export const StaffWorkspacesView = ({ selectedWorkspaceId, initialSubTab = null, onSelectProject }) => {
   const { user } = useAuth();
   const [workspaces, setWorkspaces] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -13,7 +13,7 @@ export const StaffWorkspacesView = ({ selectedWorkspaceId, onSelectProject }) =>
   // Active workspace selection
   const [activeWorkspaceId, setActiveWorkspaceId] = useState(selectedWorkspaceId || null);
   const [activeWorkspace, setActiveWorkspace] = useState(null);
-  const [subTab, setSubTab] = useState('overview'); // 'overview', 'notices', 'rounds', 'groups', 'projects'
+  const [subTab, setSubTab] = useState(initialSubTab || 'overview'); // 'overview', 'notices', 'rounds', 'groups', 'projects'
 
   // Modals & forms state
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -95,6 +95,21 @@ export const StaffWorkspacesView = ({ selectedWorkspaceId, onSelectProject }) =>
   useEffect(() => {
     fetchWorkspaces();
   }, []);
+
+  useEffect(() => {
+    if (selectedWorkspaceId) {
+      setActiveWorkspaceId(selectedWorkspaceId);
+    }
+  }, [selectedWorkspaceId]);
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+      if (activeWorkspaceId) {
+        loadSubTabData(activeWorkspaceId, initialSubTab);
+      }
+    }
+  }, [initialSubTab, activeWorkspaceId]);
 
   useEffect(() => {
     if (activeWorkspaceId) {
