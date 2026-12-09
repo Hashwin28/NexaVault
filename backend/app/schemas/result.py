@@ -4,6 +4,32 @@ from pydantic import BaseModel, ConfigDict
 
 # --- EXISTING SCHEMAS (STUDENT / CORRECTION) ---
 
+class ResultHistoryItem(BaseModel):
+    event_type: str  # "PUBLISHED" | "CORRECTED"
+    timestamp: Optional[datetime] = None
+    actor_name: Optional[str] = None
+    old_score: Optional[float] = None
+    new_score: Optional[float] = None
+    reason: Optional[str] = None
+
+
+class StudentRoundOverviewItem(BaseModel):
+    round_id: int
+    round_title: str
+    round_order: int
+    max_score: float
+    weight: float
+    criteria: Optional[str] = None
+    publication_status: str  # "PUBLISHED" | "NOT_YET_PUBLISHED"
+    score: Optional[float] = None
+    percentage: Optional[float] = None
+    weighted_contribution: Optional[float] = None
+    feedback: Optional[str] = None
+    reviewer_name: Optional[str] = None
+    released_at: Optional[datetime] = None
+    history: List[ResultHistoryItem] = []
+
+
 class StudentResultResponse(BaseModel):
     id: int
     round_id: int
@@ -15,11 +41,15 @@ class StudentResultResponse(BaseModel):
     project_name: Optional[str] = None
     score: float
     max_score: float
+    weight: float = 20.0
+    weighted_contribution: float = 0.0
+    criteria: Optional[str] = None
     percentage: float
     feedback: Optional[str] = None
     status: str = "PUBLISHED"
     reviewer_name: Optional[str] = None
     released_at: Optional[datetime] = None
+    history: List[ResultHistoryItem] = []
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -31,8 +61,15 @@ class StudentWorkspaceResultGroup(BaseModel):
     project_name: Optional[str] = None
     total_earned: float = 0.0
     total_possible: float = 0.0
+    weighted_earned: float = 0.0
+    weighted_published_max: float = 0.0
+    weighted_total_configured: float = 0.0
     percentage: float = 0.0
+    has_pending_rounds: bool = False
+    total_label: str = "Final Weighted Total"
     published_rounds_count: int = 0
+    total_rounds_count: int = 0
+    rounds: List[StudentRoundOverviewItem] = []
     results: List[StudentResultResponse] = []
 
     model_config = ConfigDict(from_attributes=True)
@@ -69,6 +106,7 @@ class RoundColumnHeader(BaseModel):
     max_score: float
     is_open: bool
     weight: Optional[float] = 20.0
+    description: Optional[str] = None
     is_released: bool = False
     released_count: int = 0
     graded_count: int = 0
@@ -79,6 +117,9 @@ class StudentRoundScoreDetail(BaseModel):
     round_title: str
     score: Optional[float] = None
     max_score: float
+    weight: float = 20.0
+    weighted_contribution: Optional[float] = None
+    criteria: Optional[str] = None
     percentage: Optional[float] = None
     feedback: Optional[str] = None
     reviewer_id: Optional[int] = None
@@ -88,6 +129,7 @@ class StudentRoundScoreDetail(BaseModel):
     is_released: bool = False
     released_at: Optional[datetime] = None
     result_entry_id: Optional[int] = None
+    history: List[ResultHistoryItem] = []
 
 class PublishRoundResultsResponse(BaseModel):
     workspace_id: str
@@ -111,6 +153,8 @@ class WorkspaceStudentResultItem(BaseModel):
     rounds: Dict[str, StudentRoundScoreDetail] = {}
     total_marks: float
     max_marks: float
+    weighted_total: float = 0.0
+    weighted_max_possible: float = 0.0
     percentage: float
     review_completion_status: str  # "COMPLETED", "IN_PROGRESS", "PENDING"
     final_result_status: str  # "PASSED", "FAILED", "INCOMPLETE", "PENDING"
@@ -121,10 +165,14 @@ class WorkspaceResultsSummaryStats(BaseModel):
     completed_students: int
     average_percentage: float
     pass_rate: float
+    total_weight_configured: float = 0.0
+    weight_warning: Optional[str] = None
 
 class WorkspaceResultsResponse(BaseModel):
     workspace_id: str
     workspace_name: str
+    total_weight_configured: float = 0.0
+    weight_warning: Optional[str] = None
     rounds: List[RoundColumnHeader]
     students: List[WorkspaceStudentResultItem]
     summary: WorkspaceResultsSummaryStats

@@ -12,6 +12,8 @@ from app.models.group import Group, GroupMembership
 from app.models.project import Project
 from app.models.review import ResultEntry, ReviewRound, ResultCorrection, Submission, SubmissionVersion, Review
 from app.schemas.result import (
+    ResultHistoryItem,
+    StudentRoundOverviewItem,
     StudentResultResponse,
     StudentResultsSummary,
     StudentWorkspaceResultGroup,
@@ -29,6 +31,47 @@ from app.services.audit_service import log_audit
 from app.core.cache import cache, key_results_me, invalidate_results, invalidate_workspace
 
 router = APIRouter()
+
+
+def _ensure_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _compute_weighted_contribution(score: float | None, max_score: float, weight: float) -> float:
+    """Weighted contribution = (obtained / maximum) * round_weight, safe against zero max_score."""
+    if score is None or max_score <= 0 or weight <= 0:
+        return 0.0
+    return round((score / max_score) * weight, 2)
+
+
+def _build_result_history(entry: ResultEntry, corrections_by_entry: dict) -> List[ResultHistoryItem]:
+    items: List[ResultHistoryItem] = []
+    if entry.is_released and entry.released_at:
+        items.append(
+            ResultHistoryItem(
+                event_type="PUBLISHED",
+                timestamp=_ensure_utc(entry.released_at),
+                actor_name=entry.review.reviewer.full_name if (entry.review and entry.review.reviewer) else None,
+                new_score=float(entry.score) if entry.score is not None else None,
+                reason="Published to student",
+            )
+        )
+    for corr in corrections_by_entry.get(entry.id, []):
+        items.append(
+            ResultHistoryItem(
+                event_type="CORRECTED",
+                timestamp=_ensure_utc(corr.created_at),
+                actor_name=corr.corrected_by.full_name if corr.corrected_by else None,
+                old_score=float(corr.old_score),
+                new_score=float(corr.new_score),
+                reason=corr.reason,
+            )
+        )
+    items.sort(key=lambda x: x.timestamp or datetime.min.replace(tzinfo=timezone.utc))
+    return items
+
 
 # --- HELPER FOR WORKSPACE RESULTS COMPILATION ---
 
@@ -64,6 +107,12 @@ def build_workspace_results(
         .all()
     )
     total_possible_max = sum(float(r.max_score) for r in rounds)
+    total_weight_configured = round(sum(float(r.weight if r.weight is not None else 20.0) for r in rounds), 2)
+    weight_warning = (
+        f"Configured round weights sum to {total_weight_configured:.1f}% instead of 100%."
+        if rounds and abs(total_weight_configured - 100.0) > 0.01
+        else None
+    )
 
     # 3. Enrolled groups in workspace
     enrolled_groups = (
@@ -111,6 +160,19 @@ def build_workspace_results(
         .all()
     )
     result_entry_by_round_student = {(re.round_id, re.student_id): re for re in result_entries}
+    entry_ids = [re.id for re in result_entries]
+    corrections_by_entry = {}
+    if entry_ids:
+        corrections = (
+            db.query(ResultCorrection)
+            .options(joinedload(ResultCorrection.corrected_by))
+            .filter(ResultCorrection.result_entry_id.in_(entry_ids))
+            .order_by(ResultCorrection.created_at.asc())
+            .all()
+        )
+        for corr in corrections:
+            corrections_by_entry.setdefault(corr.result_entry_id, []).append(corr)
+
     entries_by_round = {}
     for re in result_entries:
         entries_by_round.setdefault(re.round_id, []).append(re)
@@ -129,6 +191,7 @@ def build_workspace_results(
                 max_score=float(r.max_score),
                 is_open=r.is_open,
                 weight=float(r.weight) if r.weight is not None else 20.0,
+                description=r.description,
                 is_released=is_rel,
                 released_count=released_cnt,
                 graded_count=graded_cnt,
@@ -166,15 +229,19 @@ def build_workspace_results(
         student_round_results = {}
         graded_rounds_count = 0
         total_student_marks = 0.0
+        total_weighted_marks = 0.0
 
         for r in rounds:
             r_max = float(r.max_score)
+            r_weight = float(r.weight) if r.weight is not None else 20.0
             re = result_entry_by_round_student.get((r.id, user.id))
             latest_v = latest_version_by_proj_round.get((project_id, r.id)) if project_id else None
 
             if re and re.score is not None:
                 score_val = float(re.score)
                 total_student_marks += score_val
+                contrib = _compute_weighted_contribution(score_val, r_max, r_weight)
+                total_weighted_marks += contrib
                 graded_rounds_count += 1
                 pct = round((score_val / r_max * 100.0), 2) if r_max > 0 else 0.0
                 fb = re.feedback or (re.review.feedback if re.review else None) or (latest_v.review.feedback if (latest_v and latest_v.review) else None)
@@ -187,6 +254,9 @@ def build_workspace_results(
                     round_title=r.title,
                     score=score_val,
                     max_score=r_max,
+                    weight=r_weight,
+                    weighted_contribution=contrib,
+                    criteria=r.description,
                     percentage=pct,
                     feedback=fb,
                     reviewer_id=re.review.reviewer_id if re.review else None,
@@ -196,6 +266,7 @@ def build_workspace_results(
                     is_released=is_rel,
                     released_at=re.released_at,
                     result_entry_id=re.id,
+                    history=_build_result_history(re, corrections_by_entry),
                 )
             elif re:
                 fb = re.feedback or (re.review.feedback if re.review else None) or (latest_v.review.feedback if (latest_v and latest_v.review) else None)
@@ -208,6 +279,9 @@ def build_workspace_results(
                     round_title=r.title,
                     score=None,
                     max_score=r_max,
+                    weight=r_weight,
+                    weighted_contribution=None,
+                    criteria=r.description,
                     percentage=None,
                     feedback=fb,
                     reviewer_id=re.review.reviewer_id if re.review else None,
@@ -217,6 +291,7 @@ def build_workspace_results(
                     is_released=is_rel,
                     released_at=re.released_at,
                     result_entry_id=re.id,
+                    history=_build_result_history(re, corrections_by_entry),
                 )
             elif latest_v:
                 rev = latest_v.review
@@ -230,6 +305,9 @@ def build_workspace_results(
                     round_title=r.title,
                     score=None,
                     max_score=r_max,
+                    weight=r_weight,
+                    weighted_contribution=None,
+                    criteria=r.description,
                     percentage=None,
                     feedback=fb,
                     reviewer_id=rev.reviewer_id if rev else None,
@@ -242,7 +320,8 @@ def build_workspace_results(
                 )
             else:
                 now_utc = datetime.now(timezone.utc)
-                is_past_due = bool(r.due_date and r.due_date < now_utc)
+                due_utc = _ensure_utc(r.due_date)
+                is_past_due = bool(due_utc and due_utc < now_utc)
                 missing_status = "MISSING" if (is_past_due or not r.is_open) else "NOT_SUBMITTED"
 
                 student_round_results[str(r.id)] = StudentRoundScoreDetail(
@@ -250,6 +329,9 @@ def build_workspace_results(
                     round_title=r.title,
                     score=None,
                     max_score=r_max,
+                    weight=r_weight,
+                    weighted_contribution=None,
+                    criteria=r.description,
                     percentage=None,
                     feedback=None,
                     reviewer_id=None,
@@ -271,7 +353,10 @@ def build_workspace_results(
         else:
             completion_status = "PENDING"
 
-        student_pct = round((total_student_marks / total_possible_max * 100.0), 2) if total_possible_max > 0 else 0.0
+        if total_weight_configured > 0:
+            student_pct = round((total_weighted_marks / total_weight_configured) * 100.0, 2)
+        else:
+            student_pct = round((total_student_marks / total_possible_max * 100.0), 2) if total_possible_max > 0 else 0.0
         total_pct_sum += student_pct
 
         # Final Result Status
@@ -299,6 +384,8 @@ def build_workspace_results(
                 rounds=student_round_results,
                 total_marks=round(total_student_marks, 2),
                 max_marks=round(total_possible_max, 2),
+                weighted_total=round(total_weighted_marks, 2),
+                weighted_max_possible=total_weight_configured,
                 percentage=student_pct,
                 review_completion_status=completion_status,
                 final_result_status=final_status,
@@ -316,6 +403,8 @@ def build_workspace_results(
         completed_students=completed_count,
         average_percentage=avg_pct,
         pass_rate=pass_rate,
+        total_weight_configured=total_weight_configured,
+        weight_warning=weight_warning,
     )
 
     for rh in round_headers:
@@ -341,6 +430,8 @@ def get_workspace_results_dashboard(
     return WorkspaceResultsResponse(
         workspace_id=ws.id,
         workspace_name=ws.name,
+        total_weight_configured=summary.total_weight_configured,
+        weight_warning=summary.weight_warning,
         rounds=rounds,
         students=students,
         summary=summary,
@@ -547,14 +638,30 @@ def get_my_released_results(
         .all()
     )
 
+    released_ids = [e.id for e in released_entries]
+    corrections_by_entry = {}
+    if released_ids:
+        corrections = (
+            db.query(ResultCorrection)
+            .options(joinedload(ResultCorrection.corrected_by))
+            .filter(ResultCorrection.result_entry_id.in_(released_ids))
+            .order_by(ResultCorrection.created_at.asc())
+            .all()
+        )
+        for corr in corrections:
+            corrections_by_entry.setdefault(corr.result_entry_id, []).append(corr)
+
     results_list = []
     total_earned = 0.0
     total_possible = 0.0
+    released_by_round = {}
 
     for entry in released_entries:
         round_obj = entry.round
         score_val = float(entry.score)
         max_val = float(round_obj.max_score) if round_obj else 100.0
+        weight_val = float(round_obj.weight) if (round_obj and round_obj.weight is not None) else 20.0
+        contrib_val = _compute_weighted_contribution(score_val, max_val, weight_val)
         pct = (score_val / max_val * 100.0) if max_val > 0 else 0.0
 
         total_earned += score_val
@@ -565,6 +672,7 @@ def get_my_released_results(
         ws_name = ws.name if ws else "Workspace"
         fb = entry.feedback or (entry.review.feedback if entry.review else None)
         rev_name = entry.review.reviewer.full_name if (entry.review and entry.review.reviewer) else None
+        hist = _build_result_history(entry, corrections_by_entry)
 
         proj = None
         if entry.review and entry.review.submission_version and entry.review.submission_version.submission:
@@ -593,23 +701,125 @@ def get_my_released_results(
             project_name=proj.name if proj else None,
             score=score_val,
             max_score=max_val,
+            weight=weight_val,
+            weighted_contribution=contrib_val,
+            criteria=round_obj.description if round_obj else None,
             percentage=round(pct, 2),
             feedback=fb,
             status="PUBLISHED",
             reviewer_name=rev_name,
             released_at=entry.released_at,
+            history=hist,
         )
 
         results_list.append(res_item)
+        released_by_round[(ws_id, entry.round_id)] = res_item
         ws_map[ws_id]["results"].append(res_item)
 
-    # 3. Assemble workspace result groups
+    # 3. Load all configured rounds per workspace so unpublished rounds appear neutrally
+    all_ws_ids = list(ws_map.keys())
+    rounds_by_ws = {}
+    if all_ws_ids:
+        all_rounds = (
+            db.query(ReviewRound)
+            .filter(ReviewRound.workspace_id.in_(all_ws_ids))
+            .order_by(ReviewRound.order_index.asc(), ReviewRound.id.asc())
+            .all()
+        )
+        for r in all_rounds:
+            rounds_by_ws.setdefault(r.workspace_id, []).append(r)
+
+    # 4. Assemble workspace result groups (weighted totals strictly from published rounds only)
     workspace_groups = []
     for wid, wdata in ws_map.items():
         w_results = wdata["results"]
+        ws_rounds = rounds_by_ws.get(wid, [])
+
         w_earned = sum(r.score for r in w_results)
         w_possible = sum(r.max_score for r in w_results)
-        w_pct = (w_earned / w_possible * 100.0) if w_possible > 0 else 0.0
+        w_weighted_earned = round(sum(r.weighted_contribution for r in w_results), 2)
+        w_weighted_pub_max = round(sum(r.weight for r in w_results), 2)
+        w_weighted_configured = round(
+            sum(float(r.weight if r.weight is not None else 20.0) for r in ws_rounds), 2
+        ) if ws_rounds else w_weighted_pub_max
+
+        w_pct = (w_weighted_earned / w_weighted_pub_max * 100.0) if w_weighted_pub_max > 0 else 0.0
+
+        round_overviews: List[StudentRoundOverviewItem] = []
+        if ws_rounds:
+            for r in ws_rounds:
+                pub = released_by_round.get((wid, r.id))
+                r_weight = float(r.weight) if r.weight is not None else 20.0
+                if pub:
+                    round_overviews.append(
+                        StudentRoundOverviewItem(
+                            round_id=r.id,
+                            round_title=r.title,
+                            round_order=r.order_index,
+                            max_score=float(r.max_score),
+                            weight=r_weight,
+                            criteria=r.description,
+                            publication_status="PUBLISHED",
+                            score=pub.score,
+                            percentage=pub.percentage,
+                            weighted_contribution=pub.weighted_contribution,
+                            feedback=pub.feedback,
+                            reviewer_name=pub.reviewer_name,
+                            released_at=pub.released_at,
+                            history=pub.history,
+                        )
+                    )
+                else:
+                    # Strictly neutral: NO score, NO feedback, NO internal draft status
+                    round_overviews.append(
+                        StudentRoundOverviewItem(
+                            round_id=r.id,
+                            round_title=r.title,
+                            round_order=r.order_index,
+                            max_score=float(r.max_score),
+                            weight=r_weight,
+                            criteria=r.description,
+                            publication_status="NOT_YET_PUBLISHED",
+                            score=None,
+                            percentage=None,
+                            weighted_contribution=None,
+                            feedback=None,
+                            reviewer_name=None,
+                            released_at=None,
+                            history=[],
+                        )
+                    )
+        else:
+            for pub in w_results:
+                round_overviews.append(
+                    StudentRoundOverviewItem(
+                        round_id=pub.round_id,
+                        round_title=pub.round_title,
+                        round_order=pub.round_order,
+                        max_score=pub.max_score,
+                        weight=pub.weight,
+                        criteria=pub.criteria,
+                        publication_status="PUBLISHED",
+                        score=pub.score,
+                        percentage=pub.percentage,
+                        weighted_contribution=pub.weighted_contribution,
+                        feedback=pub.feedback,
+                        reviewer_name=pub.reviewer_name,
+                        released_at=pub.released_at,
+                        history=pub.history,
+                    )
+                )
+
+        total_rounds_cnt = len(round_overviews)
+        pub_rounds_cnt = len(w_results)
+        has_pending = total_rounds_cnt > pub_rounds_cnt
+        if pub_rounds_cnt == 0:
+            total_label = "Pending Publication"
+        elif has_pending:
+            total_label = "Partial Total (Published Rounds Only)"
+        else:
+            total_label = "Final Weighted Total"
+
         workspace_groups.append(
             StudentWorkspaceResultGroup(
                 workspace_id=wdata["workspace_id"],
@@ -619,8 +829,15 @@ def get_my_released_results(
                 project_name=wdata["project_name"],
                 total_earned=round(w_earned, 2),
                 total_possible=round(w_possible, 2),
+                weighted_earned=w_weighted_earned,
+                weighted_published_max=w_weighted_pub_max,
+                weighted_total_configured=w_weighted_configured,
                 percentage=round(w_pct, 2),
-                published_rounds_count=len(w_results),
+                has_pending_rounds=has_pending,
+                total_label=total_label,
+                published_rounds_count=pub_rounds_cnt,
+                total_rounds_count=total_rounds_cnt,
+                rounds=round_overviews,
                 results=w_results,
             )
         )

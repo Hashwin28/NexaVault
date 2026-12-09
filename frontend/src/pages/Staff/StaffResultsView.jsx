@@ -301,6 +301,20 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
         </div>
       )}
 
+      {/* Weight Configuration Warning (when weights != 100%) */}
+      {resultsData?.weight_warning && (
+        <div
+          role="alert"
+          data-testid="staff-weight-warning"
+          className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs font-sans flex items-center justify-between gap-2"
+        >
+          <span>
+            <strong>Weight Configuration Notice:</strong> {resultsData.weight_warning} Weighted totals are calculated out of{' '}
+            {resultsData.total_weight_configured}% configured weight.
+          </span>
+        </div>
+      )}
+
       {/* 2. SUMMARY METRIC CARDS */}
       {summary && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
@@ -471,8 +485,10 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
                     <th key={round.id} className="py-3 px-3 text-center border-l border-[#1B262E] bg-[#0A1014]">
                       <div className="flex flex-col items-center gap-1">
                         <span className="text-teal-300 font-bold">{round.title}</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[10px] text-slate-500 font-normal">Max: {round.max_score}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap justify-center">
+                          <span className="text-[10px] text-slate-400 font-normal">
+                            Max: {round.max_score} · Wt: {round.weight ?? 20}%
+                          </span>
                           {round.is_released ? (
                             <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                               Published
@@ -591,10 +607,17 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
                         );
                       })}
 
-                      {/* Individual Total Marks */}
-                      <td className="py-3 px-3 text-center border-l border-[#1B262E] font-mono font-bold text-slate-100 whitespace-nowrap">
-                        {student.total_marks.toFixed(1)}{' '}
-                        <span className="text-[10px] text-slate-500 font-normal">/ {student.max_marks.toFixed(1)}</span>
+                      {/* Individual Weighted & Raw Total Marks */}
+                      <td className="py-3 px-3 text-center border-l border-[#1B262E] font-mono whitespace-nowrap">
+                        <div className="font-bold text-slate-100">
+                          {(student.weighted_total ?? student.total_marks).toFixed(1)}{' '}
+                          <span className="text-[10px] text-slate-500 font-normal">
+                            / {(student.weighted_max_possible ?? student.max_marks).toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Raw: {student.total_marks.toFixed(1)}/{student.max_marks.toFixed(1)}
+                        </div>
                       </td>
 
                       {/* Percentage */}
@@ -785,6 +808,19 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
                         </div>
                       ) : (
                         <div className="text-[11px] text-slate-500">No written feedback recorded for this round.</div>
+                      )}
+
+                      {Array.isArray(rRes?.history) && rRes.history.length > 0 && (
+                        <div className="pt-2 border-t border-[#1B262E]/60 text-[11px] font-mono text-slate-400 space-y-1">
+                          <span className="text-[10px] uppercase text-slate-500 block">Result History</span>
+                          {rRes.history.map((h, hIdx) => (
+                            <div key={hIdx}>
+                              {h.event_type === 'CORRECTED'
+                                ? `Corrected: ${h.old_score} → ${h.new_score} (${h.reason || 'No reason'})`
+                                : `Published: ${h.new_score} marks`}
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
                   );

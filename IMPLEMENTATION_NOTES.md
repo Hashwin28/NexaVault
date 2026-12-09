@@ -119,3 +119,27 @@
 ### Assumptions & Limitations
 - **Resubmission trigger:** Any non-draft submission when at least one prior non-draft `SubmissionVersion` exists for the same `(project_id, round_id)` requires all 4 checklist items and a non-empty changelog; drafts can still be saved freely without completing the checklist.
 - **Migration note:** Run `alembic upgrade head` on live PostgreSQL before deploying.
+
+---
+
+## Feature 4 Checkpoint — Workspace-Specific Results with Weighted Scoring
+
+### Files Changed
+- `backend/app/schemas/result.py` — Added `ResultHistoryItem`, `StudentRoundOverviewItem`, weighted fields (`weight`, `weighted_contribution`, `criteria`, `history`) on `StudentResultResponse` & `StudentRoundScoreDetail`, weighted workspace totals (`weighted_earned`, `weighted_published_max`, `weighted_total_configured`, `has_pending_rounds`, `total_label`, `rounds`) on `StudentWorkspaceResultGroup`, and `weighted_total`, `weighted_max_possible`, `total_weight_configured`, `weight_warning` on Staff ledger schemas.
+- `backend/app/api/v1/endpoints/results.py` — Implemented `_compute_weighted_contribution`, `_build_result_history`, `_ensure_utc`, weighted workspace totals in `build_workspace_results` (with `weight_warning` when weights ≠ 100%), and strict published-only weighted totals + neutral `NOT_YET_PUBLISHED` round entries in `get_my_released_results` (`GET /api/v1/results/me`).
+- `backend/tests/test_weighted_results.py` — Added 3 backend tests covering zero `max_score` guard, weighted partial publication, raw API leak verification (`77.77`, `66.66`, `SECRET_UNPUBLISHED_FEEDBACK` absent), score correction history, weights ≠ 100% warning, and authorization matrix (`401`/`403`/`404`).
+- `frontend/src/pages/Student/ResultsView.jsx` — Added workspace tab filter inside existing Results view, weighted partial/final totals, per-round weight/max/criteria/feedback/result history, and neutral `"Not yet published"` cards with zero marks/feedback for unreleased rounds.
+- `frontend/src/pages/Staff/StaffResultsView.jsx` — Added weight mismatch warning banner, round weight headers, weighted + raw total column, and result history inside the student scorecard modal.
+- `frontend/src/pages/Student/__tests__/ResultsView.test.jsx` — Added 2 Vitest + RTL tests covering workspace tabs, weighted partial totals, neutral unpublished state, and error retry.
+- `frontend/vite.config.js` — Set `testTimeout: 15000` to avoid JSDOM worker cold-start false timeouts on Windows.
+
+### Database Changes
+- None. Reused existing `ReviewRound.weight`, `ReviewRound.description`, `ResultEntry.is_released`, `ResultEntry.released_at`, and `ResultCorrection`.
+
+### Tests Added & Results vs. Baseline
+- **Backend:** `tests/test_weighted_results.py` (3/3 passed) + isolated regression suites = **121 passed, 0 failed**.
+- **Frontend:** `npm test` (`vitest run`) = **5 test files passed, 22 tests passed** (2 new tests in `ResultsView.test.jsx`); `npm run build` passed (`1640 modules transformed` in 16.74s).
+
+### Assumptions & Limitations
+- **Weighted formula:** `weighted_contribution = round((obtained / max_score) * round_weight, 2)` (returns `0.0` when `max_score <= 0` or `score is None`). Student percentage is computed over **published weight only** (`weighted_earned / weighted_published_max * 100`) so unpublished marks cannot be back-calculated from a total.
+- **Criteria source:** Uses existing `ReviewRound.description` as the configured evaluation criteria text.
