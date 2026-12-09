@@ -11,8 +11,8 @@ from app.api.deps import get_db, get_current_admin, get_optional_current_user
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceStaff, WorkspaceGroup, WorkspaceNotice
 from app.models.group import Group, GroupMembership
-from app.models.project import Project
-from app.models.review import ReviewRound, Submission, SubmissionVersion, ResultEntry
+from app.models.project import Project, ProjectUpdate
+from app.models.review import ReviewRound, Submission, SubmissionVersion, Review, ResultEntry
 from app.models.audit import AuditLog
 from app.core.permissions import is_admin_for_workspace, get_admin_workspace_ids
 from app.schemas.workspace import WorkspaceResponse, WorkspaceUpdate
@@ -28,6 +28,23 @@ from app.core.cache import cache, invalidate_workspace
 from app.core.security import hash_password
 
 router = APIRouter(prefix="/admin", tags=["Administrator"])
+
+# ---------------------------------------------------------------------------
+# Department Health Analytics Thresholds & Ageing Buckets
+# ---------------------------------------------------------------------------
+QUEUE_AGEING_BUCKETS = (
+    ("0-2 days", 0, 2),
+    ("3-7 days", 3, 7),
+    ("8+ days", 8, None),
+)
+DELAYED_EVALUATION_DAYS = 3
+INACTIVITY_THRESHOLD_DAYS = 7
+
+
+def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 # ---------------------------------------------------------------------------
 # Inline Pydantic Schemas
@@ -1676,6 +1693,343 @@ def get_admin_reports_overview(
         "submission_status": submission_status,
         "staff_assignments": staff_assignments,
         "review_round_completion": review_round_completion,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 19b. GET /admin/department-health (Strictly Read-Only Department Telemetry)
+# ---------------------------------------------------------------------------
+
+@router.get("/department-health")
+def get_admin_department_health(
+    workspace_id: Optional[str] = Query(None, description="Optional workspace filter within admin's department"),
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+):
+    """
+    Strictly read-only operational health analytics scoped to the administrator's department.
+    Reveals NO individual student marks or private evaluator feedback.
+    Uses batch aggregate queries (no N+1).
+    """
+    empty_response = {
+        "department": current_admin.department,
+        "thresholds": {
+            "delayed_evaluation_days": DELAYED_EVALUATION_DAYS,
+            "inactivity_threshold_days": INACTIVITY_THRESHOLD_DAYS,
+        },
+        "review_queue_ageing": {
+            "buckets": [{"label": b[0], "count": 0} for b in QUEUE_AGEING_BUCKETS],
+            "total_pending": 0,
+            "delayed_evaluations_count": 0,
+        },
+        "teams_at_risk": {
+            "total_at_risk": 0,
+            "items": [],
+        },
+        "workspace_evaluation_progress": [],
+        "submission_statistics": {
+            "total_submissions": 0,
+            "pending_review": 0,
+            "in_review": 0,
+            "evaluated": 0,
+            "published": 0,
+            "publication_rate_pct": 0.0,
+        },
+        "needs_attention": [],
+    }
+
+    admin_ws_ids = get_admin_workspace_ids(db, current_admin)
+    if not admin_ws_ids:
+        return empty_response
+
+    if workspace_id:
+        if workspace_id not in admin_ws_ids:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Workspace not found or access denied.",
+            )
+        target_ws_ids = [workspace_id]
+    else:
+        target_ws_ids = admin_ws_ids
+
+    ws_rows = (
+        db.query(Workspace.id, Workspace.name, Workspace.is_archived)
+        .filter(Workspace.id.in_(target_ws_ids))
+        .all()
+    )
+    ws_name_map = {r.id: r.name for r in ws_rows}
+    active_ws_ids = [r.id for r in ws_rows if not r.is_archived]
+
+    if not ws_rows:
+        return empty_response
+
+    now_utc = datetime.now(timezone.utc)
+
+    # Batch 1: Projects in scope
+    proj_rows = (
+        db.query(Project.id, Project.name, Project.workspace_id, Project.group_id, Project.created_at)
+        .filter(Project.workspace_id.in_(target_ws_ids))
+        .all()
+    )
+    proj_by_id = {p.id: p for p in proj_rows}
+    proj_ids = list(proj_by_id.keys())
+    projects_by_ws: Dict[str, List[Any]] = {}
+    for p in proj_rows:
+        projects_by_ws.setdefault(p.workspace_id, []).append(p)
+
+    # Batch 2: Review rounds in scope
+    round_rows = (
+        db.query(ReviewRound.id, ReviewRound.workspace_id, ReviewRound.title, ReviewRound.due_date, ReviewRound.is_open)
+        .filter(ReviewRound.workspace_id.in_(target_ws_ids))
+        .all()
+    )
+    rounds_by_ws: Dict[str, List[Any]] = {}
+    for r in round_rows:
+        rounds_by_ws.setdefault(r.workspace_id, []).append(r)
+
+    # Batch 3: Latest non-draft SubmissionVersion per (project_id, round_id)
+    latest_version_by_proj_round: Dict[tuple, Any] = {}
+    last_sub_activity_by_proj: Dict[int, datetime] = {}
+    submitted_rounds_by_proj: Dict[int, set] = {}
+
+    if proj_ids:
+        sub_version_rows = (
+            db.query(
+                Submission.id.label("submission_id"),
+                Submission.project_id,
+                Submission.round_id,
+                SubmissionVersion.id.label("version_id"),
+                SubmissionVersion.version_number,
+                SubmissionVersion.status,
+                SubmissionVersion.submitted_at,
+                SubmissionVersion.created_at,
+                SubmissionVersion.claimed_by_id,
+            )
+            .join(SubmissionVersion, SubmissionVersion.submission_id == Submission.id)
+            .filter(
+                Submission.project_id.in_(proj_ids),
+                SubmissionVersion.status != "DRAFT",
+            )
+            .all()
+        )
+        for row in sub_version_rows:
+            key = (row.project_id, row.round_id)
+            prev = latest_version_by_proj_round.get(key)
+            if prev is None or row.version_number > prev.version_number:
+                latest_version_by_proj_round[key] = row
+
+            ts = _ensure_utc(row.submitted_at or row.created_at)
+            if ts:
+                prev_ts = last_sub_activity_by_proj.get(row.project_id)
+                if prev_ts is None or ts > prev_ts:
+                    last_sub_activity_by_proj[row.project_id] = ts
+            submitted_rounds_by_proj.setdefault(row.project_id, set()).add(row.round_id)
+
+    # Batch 4: Publication boolean counts per (round_id, review_id) without touching scores
+    published_review_ids = set()
+    latest_ver_ids = [v.version_id for v in latest_version_by_proj_round.values()]
+    review_by_version_id: Dict[int, tuple] = {}
+    if latest_ver_ids:
+        rev_rows = (
+            db.query(Review.id, Review.submission_version_id, Review.status)
+            .filter(Review.submission_version_id.in_(latest_ver_ids))
+            .all()
+        )
+        rev_ids = [r.id for r in rev_rows]
+        for r in rev_rows:
+            review_by_version_id[r.submission_version_id] = (r.id, r.status)
+        if rev_ids:
+            pub_rows = (
+                db.query(ResultEntry.review_id)
+                .filter(ResultEntry.review_id.in_(rev_ids), ResultEntry.is_released == True)
+                .distinct()
+                .all()
+            )
+            published_review_ids = {r.review_id for r in pub_rows}
+
+    # Batch 5: Latest ProjectUpdate timestamp per project
+    last_update_by_proj: Dict[int, datetime] = {}
+    if proj_ids:
+        upd_rows = (
+            db.query(ProjectUpdate.project_id, func.max(ProjectUpdate.created_at).label("last_at"))
+            .filter(ProjectUpdate.project_id.in_(proj_ids))
+            .group_by(ProjectUpdate.project_id)
+            .all()
+        )
+        for u in upd_rows:
+            if u.last_at:
+                last_update_by_proj[u.project_id] = _ensure_utc(u.last_at)
+
+    # 1. Review Queue Ageing & Submission Statistics
+    bucket_counts = {b[0]: 0 for b in QUEUE_AGEING_BUCKETS}
+    total_pending = 0
+    delayed_evaluations_count = 0
+    pending_review_cnt = 0
+    in_review_cnt = 0
+    evaluated_cnt = 0
+    published_cnt = 0
+
+    ws_submitted_counts: Dict[str, int] = {wid: 0 for wid in target_ws_ids}
+    ws_evaluated_counts: Dict[str, int] = {wid: 0 for wid in target_ws_ids}
+    ws_published_counts: Dict[str, int] = {wid: 0 for wid in target_ws_ids}
+
+    for (pid, _rid), ver in latest_version_by_proj_round.items():
+        proj = proj_by_id.get(pid)
+        if not proj:
+            continue
+        wid = proj.workspace_id
+        ws_submitted_counts[wid] = ws_submitted_counts.get(wid, 0) + 1
+
+        st = (ver.status or "").upper()
+        rev_info = review_by_version_id.get(ver.version_id)
+        is_pub = bool(rev_info and rev_info[0] in published_review_ids)
+
+        if st in ("SUBMITTED", "NEW_SUBMISSION", "IN_REVIEW"):
+            total_pending += 1
+            if st == "IN_REVIEW" or ver.claimed_by_id is not None:
+                in_review_cnt += 1
+            else:
+                pending_review_cnt += 1
+
+            ref_ts = _ensure_utc(ver.submitted_at or ver.created_at)
+            if ref_ts:
+                age_float = max(0.0, (now_utc - ref_ts).total_seconds() / 86400.0)
+                age_days = int(age_float)
+                for label, min_d, max_d in QUEUE_AGEING_BUCKETS:
+                    if age_days >= min_d and (max_d is None or age_days <= max_d):
+                        bucket_counts[label] += 1
+                        break
+                if age_float >= DELAYED_EVALUATION_DAYS:
+                    delayed_evaluations_count += 1
+        elif st in ("APPROVED", "REVISION_REQUESTED"):
+            evaluated_cnt += 1
+            ws_evaluated_counts[wid] = ws_evaluated_counts.get(wid, 0) + 1
+            if is_pub:
+                published_cnt += 1
+                ws_published_counts[wid] = ws_published_counts.get(wid, 0) + 1
+
+    total_submissions_cnt = len(latest_version_by_proj_round)
+    publication_rate_pct = round((published_cnt / evaluated_cnt) * 100.0, 1) if evaluated_cnt > 0 else 0.0
+
+    # 2. Teams at Risk (missed open deadline OR inactive >= INACTIVITY_THRESHOLD_DAYS)
+    at_risk_items = []
+    for p in proj_rows:
+        if p.workspace_id not in active_ws_ids:
+            continue
+        reasons = []
+        ws_rounds = rounds_by_ws.get(p.workspace_id, [])
+        proj_sub_rounds = submitted_rounds_by_proj.get(p.id, set())
+
+        missed_count = 0
+        for r in ws_rounds:
+            due_utc = _ensure_utc(r.due_date)
+            if r.is_open and due_utc and due_utc < now_utc and r.id not in proj_sub_rounds:
+                missed_count += 1
+        if missed_count > 0:
+            reasons.append(f"Missed {missed_count} open round deadline(s)")
+
+        activity_candidates = [
+            dt
+            for dt in (
+                _ensure_utc(p.created_at),
+                last_sub_activity_by_proj.get(p.id),
+                last_update_by_proj.get(p.id),
+            )
+            if dt is not None
+        ]
+        last_activity = max(activity_candidates) if activity_candidates else _ensure_utc(p.created_at)
+        inactivity_days = (now_utc - last_activity).total_seconds() / 86400.0 if last_activity else 0.0
+        if inactivity_days >= INACTIVITY_THRESHOLD_DAYS:
+            reasons.append(f"Inactive for {int(inactivity_days)} days")
+
+        if reasons:
+            at_risk_items.append({
+                "project_id": p.id,
+                "project_name": p.name,
+                "workspace_id": p.workspace_id,
+                "workspace_name": ws_name_map.get(p.workspace_id, p.workspace_id),
+                "reasons": reasons,
+                "inactivity_days": int(inactivity_days),
+                "missed_deadlines_count": missed_count,
+            })
+
+    at_risk_items.sort(key=lambda x: (-x["missed_deadlines_count"], -x["inactivity_days"], x["project_name"]))
+
+    # 3. Workspace Evaluation Completion Progress
+    workspace_progress = []
+    for wid in target_ws_ids:
+        ws_projs = len(projects_by_ws.get(wid, []))
+        ws_rnds = len(rounds_by_ws.get(wid, []))
+        expected = ws_projs * ws_rnds
+        sub_cnt = ws_submitted_counts.get(wid, 0)
+        eval_cnt = ws_evaluated_counts.get(wid, 0)
+        pub_cnt = ws_published_counts.get(wid, 0)
+        completion_pct = round((eval_cnt / expected) * 100.0, 1) if expected > 0 else 0.0
+        workspace_progress.append({
+            "workspace_id": wid,
+            "workspace_name": ws_name_map.get(wid, wid),
+            "projects_count": ws_projs,
+            "rounds_count": ws_rnds,
+            "expected_submissions": expected,
+            "submitted_count": sub_cnt,
+            "evaluated_count": eval_cnt,
+            "published_count": pub_cnt,
+            "completion_percentage": completion_pct,
+        })
+
+    # 4. Compact "Needs Attention" Summary
+    needs_attention = []
+    if delayed_evaluations_count > 0:
+        needs_attention.append({
+            "severity": "high",
+            "title": f"{delayed_evaluations_count} delayed evaluation(s)",
+            "detail": f"Pending submissions waiting >= {DELAYED_EVALUATION_DAYS} days for staff review.",
+            "target_view": "reports",
+            "workspace_id": workspace_id,
+        })
+    if len(at_risk_items) > 0:
+        needs_attention.append({
+            "severity": "high",
+            "title": f"{len(at_risk_items)} team(s) at risk",
+            "detail": f"Missed open round deadlines or inactive >= {INACTIVITY_THRESHOLD_DAYS} days.",
+            "target_view": "projects",
+            "workspace_id": at_risk_items[0]["workspace_id"],
+        })
+    unpublished_evals = max(0, evaluated_cnt - published_cnt)
+    if unpublished_evals > 0:
+        needs_attention.append({
+            "severity": "medium",
+            "title": f"{unpublished_evals} evaluated submission(s) awaiting publication",
+            "detail": "Evaluated rounds not yet released to students.",
+            "target_view": "workspaces",
+            "workspace_id": workspace_id,
+        })
+
+    return {
+        "department": current_admin.department,
+        "thresholds": {
+            "delayed_evaluation_days": DELAYED_EVALUATION_DAYS,
+            "inactivity_threshold_days": INACTIVITY_THRESHOLD_DAYS,
+        },
+        "review_queue_ageing": {
+            "buckets": [{"label": b[0], "count": bucket_counts[b[0]]} for b in QUEUE_AGEING_BUCKETS],
+            "total_pending": total_pending,
+            "delayed_evaluations_count": delayed_evaluations_count,
+        },
+        "teams_at_risk": {
+            "total_at_risk": len(at_risk_items),
+            "items": at_risk_items[:5],
+        },
+        "workspace_evaluation_progress": workspace_progress,
+        "submission_statistics": {
+            "total_submissions": total_submissions_cnt,
+            "pending_review": pending_review_cnt,
+            "in_review": in_review_cnt,
+            "evaluated": evaluated_cnt,
+            "published": published_cnt,
+            "publication_rate_pct": publication_rate_pct,
+        },
+        "needs_attention": needs_attention,
     }
 
 

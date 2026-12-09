@@ -143,3 +143,22 @@
 ### Assumptions & Limitations
 - **Weighted formula:** `weighted_contribution = round((obtained / max_score) * round_weight, 2)` (returns `0.0` when `max_score <= 0` or `score is None`). Student percentage is computed over **published weight only** (`weighted_earned / weighted_published_max * 100`) so unpublished marks cannot be back-calculated from a total.
 - **Criteria source:** Uses existing `ReviewRound.description` as the configured evaluation criteria text.
+
+
+---
+
+## Feature 5 Checkpoint — Administrator Department Health Analytics
+
+- **Files changed:**
+  - `backend/app/api/v1/endpoints/admin.py`: Added documented constants `QUEUE_AGEING_BUCKETS` (`0-2 days`, `3-7 days`, `8+ days`), `DELAYED_EVALUATION_DAYS = 3`, `INACTIVITY_THRESHOLD_DAYS = 7`, `_ensure_utc`, and strictly read-only `GET /api/v1/admin/department-health` (`get_admin_department_health`) using batch queries scoped strictly to `current_admin.department`, with no student mark or feedback exposure.
+  - `backend/tests/test_department_health.py`: Added 4 tests covering hand-verified seeded metrics & zero student-mark leaks, threshold boundary checks (`2.9d` vs `3.1d` and `6.9d` vs `7.1d`), authorization matrix + `405` on `POST`/`PUT`/`PATCH`/`DELETE`, and empty department / zero-denominator handling.
+  - `frontend/src/api/adminApi.js`: Added `getDepartmentHealth(workspaceId = null)`.
+  - `frontend/src/components/admin/DepartmentHealthSection.jsx`: Added compact read-only telemetry section (`Needs Attention` navigation links, `Review Queue Ageing`, `Submission & Publication Funnel`, `Teams at Risk`, `Workspace Evaluation Completion`) with loading, empty, and error+retry states.
+  - `frontend/src/pages/Admin/AdminDashboardView.jsx`: Embedded `<DepartmentHealthSection onNavigate={onNavigate} />`.
+  - `frontend/src/components/admin/__tests__/DepartmentHealthSection.test.jsx`: Added 3 Vitest tests covering loading/loaded/navigation, empty states, and error+retry recovery.
+- **Database changes:** None.
+- **Assumptions & Thresholds:**
+  - `DELAYED_EVALUATION_DAYS = 3`: Pending submissions (`SUBMITTED`, `NEW_SUBMISSION`, `IN_REVIEW`) waiting `>= 3` days are counted as delayed evaluations.
+  - `INACTIVITY_THRESHOLD_DAYS = 7`: Active projects whose latest activity (`max(project.created_at, latest non-draft submission, latest ProjectUpdate)`) is `>= 7` days old, or that have missed an open `ReviewRound.due_date` without a non-draft submission, are flagged as at risk.
+  - Null-department administrators fail closed with empty/zeroed department health metrics; cross-department `workspace_id` filters return `404`.
+- **Remaining limitations:** Legacy live-Postgres tests (such as `tests/test_notice_board.py`) remain dependent on a local PostgreSQL schema matching all recent migrations.
