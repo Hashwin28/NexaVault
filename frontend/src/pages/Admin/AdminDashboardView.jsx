@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { adminApi } from '../../api/adminApi';
 import { useAuth } from '../../context/AuthContext';
 import { Layers, Users, GraduationCap, FolderGit2, Calendar, FileText, ArrowRight } from 'lucide-react';
+import { DepartmentHealthSection } from '../../components/admin/DepartmentHealthSection';
 
 export const AdminDashboardView = ({ onNavigate }) => {
   const { user } = useAuth();
@@ -145,6 +146,9 @@ export const AdminDashboardView = ({ onNavigate }) => {
               </div>
             </div>
           </div>
+
+          {/* Department Health Analytics (Read-Only Operational Telemetry) */}
+          <DepartmentHealthSection onNavigate={onNavigate} />
 
           {/* Quick Management Actions */}
           <div className="p-5 bg-[#11181C] border border-[#1B262E] rounded-lg space-y-3">

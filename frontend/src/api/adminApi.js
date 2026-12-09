@@ -69,6 +69,10 @@ export const adminApi = {
   },
   getAuditFilters: () => apiRequest('/admin/audit/filters'),
 
-  // Reports
+  // Reports & Department Health
   getReports: () => apiRequest('/admin/reports/overview'),
+  getDepartmentHealth: (workspaceId = null) =>
+    apiRequest(
+      `/admin/department-health${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''}`
+    ),
 };
