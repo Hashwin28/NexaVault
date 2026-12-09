@@ -732,3 +732,51 @@ def test_webhook_signature_verification_and_duplicate_delivery(client, db, analy
     assert r_dup.status_code == 200
     assert r_dup.json()["status"] == "duplicate_ignored"
     assert len(sync_calls) == calls_after_first
+
+
+
+def test_bot_exclusion_counting_rule_and_token_privacy(client, db, analytics_env, monkeypatch):
+    from app.core.config import settings
+    from app.services.github_analytics_service import COMMIT_COUNTING_RULE
+
+    proj = analytics_env["project"]
+    staff1 = analytics_env["staff1"]
+
+    monkeypatch.setattr(settings, "GITHUB_API_TOKEN", "ghp_super_secret_token_never_leak")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/nexa/bot-repo":
+            return httpx.Response(200, json={"id": 999, "full_name": "nexa/bot-repo", "default_branch": "main", "private": False})
+        if request.url.path == "/repos/nexa/bot-repo/commits":
+            return httpx.Response(
+                200,
+                json=[
+                    make_commit_payload("sha_human_1", gh_id=101, gh_login="alice-gh", message="feat: core"),
+                    make_commit_payload("sha_merge_1", gh_id=101, gh_login="alice-gh", message="Merge pull request #12"),
+                    {
+                        "sha": "sha_bot_1",
+                        "commit": {"message": "chore(deps): bump", "author": {"name": "dependabot[bot]", "email": "49699333+dependabot[bot]@users.noreply.github.com", "date": "2026-10-02T12:00:00Z"}},
+                        "author": {"id": 49699333, "login": "dependabot[bot]", "type": "Bot"},
+                    },
+                ],
+            )
+        return httpx.Response(404)
+
+    patch_httpx_client(monkeypatch, handler)
+
+    res = client.put(
+        f"/api/v1/projects/{proj.id}/github/repository",
+        json={"repo_url": "https://github.com/nexa/bot-repo"},
+        headers=auth_headers(staff1),
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["total_commits"] == 2
+    assert data["counting_rule"] == COMMIT_COUNTING_RULE
+    assert all("dependabot" not in c["display_name"].lower() for c in data["contributors"])
+    assert "ghp_super_secret_token_never_leak" not in res.text
+
+    get_res = client.get(f"/api/v1/projects/{proj.id}/github/analytics", headers=auth_headers(staff1))
+    assert get_res.status_code == 200
+    assert get_res.json()["counting_rule"] == COMMIT_COUNTING_RULE
+    assert "ghp_super_secret_token_never_leak" not in get_res.text

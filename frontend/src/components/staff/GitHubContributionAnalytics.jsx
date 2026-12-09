@@ -325,7 +325,11 @@ export const GitHubContributionAnalytics = ({
             >
               <AlertCircle size={16} className="text-rose-400 shrink-0 mt-0.5" />
               <div className="space-y-1">
-                <p className="font-bold text-rose-300">Synchronization Failure</p>
+                <p className="font-bold text-rose-300">
+                  {analytics.sync_error_code === 'INCOMPLETE_PAGINATION'
+                    ? 'Repository History Too Large'
+                    : 'Synchronization Failure'}
+                </p>
                 <p className="text-rose-200/90">
                   {analytics.sync_error || 'Failed to synchronize repository commit history. Click Refresh Analytics to retry.'}
                 </p>
@@ -392,7 +396,12 @@ export const GitHubContributionAnalytics = ({
               </p>
             </div>
           ) : (
-            <CommitDistributionChart contributors={analytics.contributors} />
+            <div className="space-y-2">
+              <CommitDistributionChart contributors={analytics.contributors} />
+              <p className="text-[11px] font-mono text-slate-500" data-testid="counting-rule-note">
+                Counting rule: {analytics.counting_rule || 'Default branch history (includes merge commits; excludes automated [bot] accounts).'}
+              </p>
+            </div>
           )}
 
           {/* Contributor Breakdown & Verified Team Identity Mapping */}
@@ -446,6 +455,12 @@ export const GitHubContributionAnalytics = ({
                           <div className="text-[11px] font-mono text-slate-400 truncate">
                             {c.github_login ? `@${c.github_login}` : c.author_email || 'No GitHub login'}
                             {c.is_mapped && c.member?.email ? ` • ${c.member.email}` : ''}
+                          </div>
+                          <div className="mt-1.5 w-full h-1 rounded-full bg-[#0B0F12] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${c.is_mapped ? 'bg-teal-400' : 'bg-amber-400'}`}
+                              style={{ width: `${Math.min(100, Math.max(2, Number(c.percentage) || 0))}%` }}
+                            />
                           </div>
                         </div>
                       </div>

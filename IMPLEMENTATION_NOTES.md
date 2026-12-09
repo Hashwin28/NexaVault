@@ -162,3 +162,17 @@
   - `INACTIVITY_THRESHOLD_DAYS = 7`: Active projects whose latest activity (`max(project.created_at, latest non-draft submission, latest ProjectUpdate)`) is `>= 7` days old, or that have missed an open `ReviewRound.due_date` without a non-draft submission, are flagged as at risk.
   - Null-department administrators fail closed with empty/zeroed department health metrics; cross-department `workspace_id` filters return `404`.
 - **Remaining limitations:** Legacy live-Postgres tests (such as `tests/test_notice_board.py`) remain dependent on a local PostgreSQL schema matching all recent migrations.
+
+
+---
+
+## Feature 6 Checkpoint — Existing GitHub Contribution Analytics (Audit & Polish)
+
+- **Audit summary:** Existing implementation (`github_analytics_service.py`, `github_analytics.py`, `GitHubContributionAnalytics.jsx`, `CommitDistributionChart.jsx`) already supported URL validation, full-history pagination (`Link rel="next"` + fallback), incremental sync + SHA deduplication, verified contributor mapping without name-guessing, unmapped contributor separation, `401`/`403`/`404`/`429`/`409` handling, server-only token usage, and StaffProjectDetailView integration.
+- **Files changed:**
+  - `backend/app/schemas/github.py`: Added `counting_rule` field (with backward-compatible default) to `GithubContributionAnalyticsResponse`.
+  - `backend/app/services/github_analytics_service.py`: Documented `COMMIT_COUNTING_RULE` (default branch history, merge commits included, automated `[bot]` accounts excluded), excluded `[bot]` commits in `extract_commit_identity` while preserving `head_sha`/`reached_marker` tracking in `sync_github_link_commits`, and returned `counting_rule` in `build_contribution_analytics`.
+  - `backend/tests/test_github_contribution_analytics.py`: Added `test_bot_exclusion_counting_rule_and_token_privacy` (8/8 passed).
+  - `frontend/src/components/staff/GitHubContributionAnalytics.jsx`: Added specific `"Repository History Too Large"` banner for `INCOMPLETE_PAGINATION`, displayed `counting_rule` note, and added mobile-friendly percentage progress bars in the contributor breakdown list.
+  - `frontend/src/components/staff/__tests__/GitHubContributionAnalytics.test.jsx`: Added test for `INCOMPLETE_PAGINATION` banner and `counting-rule-note` (11/11 passed).
+- **Database changes:** None.

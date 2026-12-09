@@ -98,6 +98,7 @@ class GithubContributionAnalyticsResponse(BaseModel):
     total_contributors: int = 0
     identified_contributors_count: int = 0
     unmapped_contributors_count: int = 0
+    counting_rule: str = "Default branch history (includes merge commits; excludes automated [bot] accounts)."
     contributors: List[ContributorAnalyticsItem] = []
     team_members: List[TeamMemberMappingStatus] = []
 

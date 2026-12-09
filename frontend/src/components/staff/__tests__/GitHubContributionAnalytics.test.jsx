@@ -376,4 +376,21 @@ describe('StaffProjectDetailView GitHub Contribution Analytics Integration', () 
       expect(screen.getByText(/Analytics synchronized: 3 new commits added/i)).toBeInTheDocument();
     });
   });
+
+  it('displays Repository History Too Large banner for INCOMPLETE_PAGINATION and shows counting rule note', () => {
+    const { rerender } = render(
+      <GitHubContributionAnalytics
+        analytics={{
+          ...SAMPLE_ANALYTICS,
+          sync_status: 'FAILED',
+          sync_error_code: 'INCOMPLETE_PAGINATION',
+          sync_error: 'Repository commit history exceeded maximum sync page limit (100 pages).',
+        }}
+      />
+    );
+    expect(screen.getByText('Repository History Too Large')).toBeInTheDocument();
+
+    rerender(<GitHubContributionAnalytics analytics={SAMPLE_ANALYTICS} />);
+    expect(screen.getByTestId('counting-rule-note')).toHaveTextContent(/Default branch history/i);
+  });
 });

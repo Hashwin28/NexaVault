@@ -44,6 +44,14 @@ GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38
 GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 
+# Consistent repository commit counting rule:
+# - Branch scope: repository default branch only (e.g. main/master).
+# - Merge commits: included as part of default branch history.
+# - Bot accounts: excluded (GitHub author type == "Bot" or login/name ending with "[bot]").
+COMMIT_COUNTING_RULE = (
+    "Default branch history (includes merge commits; excludes automated [bot] accounts)."
+)
+
 
 class InvalidGithubRepoUrlError(ValueError):
     """Raised when a supplied GitHub repository URL fails format or host validation."""
@@ -236,10 +244,20 @@ def extract_commit_identity(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     raw_gh_id = gh_author.get("id")
     gh_author_id: Optional[int] = int(raw_gh_id) if isinstance(raw_gh_id, int) else None
     gh_login: Optional[str] = (gh_author.get("login") or "").strip() or None
+    gh_type: str = (gh_author.get("type") or "").strip()
     avatar_url: Optional[str] = (gh_author.get("avatar_url") or "").strip() or None
 
     raw_name = (commit_author.get("name") or "").strip()
     raw_email = (commit_author.get("email") or "").strip()
+
+    # Exclude automated bot commits consistently from contributor counts
+    if (
+        gh_type.lower() == "bot"
+        or (gh_login and gh_login.lower().endswith("[bot]"))
+        or raw_name.lower().endswith("[bot]")
+        or ("[bot]" in raw_email.lower())
+    ):
+        return None
 
     author_name = raw_name or gh_login or "Unknown Contributor"
     author_email = raw_email or None
@@ -423,18 +441,19 @@ def sync_github_link_commits(
             for raw_item in page_items:
                 if not isinstance(raw_item, dict):
                     continue
+                raw_sha = (raw_item.get("sha") or "").strip()[:100]
+                if raw_sha:
+                    if head_sha is None:
+                        head_sha = raw_sha
+                    if use_incremental and raw_sha == link_obj.last_synced_commit_sha:
+                        reached_marker = True
+                        break
+
                 parsed_commit = extract_commit_identity(raw_item)
                 if not parsed_commit:
                     continue
 
                 sha = parsed_commit["commit_sha"]
-                if head_sha is None:
-                    head_sha = sha
-
-                if use_incremental and sha == link_obj.last_synced_commit_sha:
-                    reached_marker = True
-                    break
-
                 if sha not in collected_by_sha:
                     collected_by_sha[sha] = parsed_commit
 
@@ -674,6 +693,7 @@ def build_contribution_analytics(
             total_contributors=0,
             identified_contributors_count=0,
             unmapped_contributors_count=0,
+            counting_rule=COMMIT_COUNTING_RULE,
             contributors=[],
             team_members=team_status,
         )
@@ -846,6 +866,7 @@ def build_contribution_analytics(
         total_contributors=len(contributors_list),
         identified_contributors_count=identified_count,
         unmapped_contributors_count=unmapped_count,
+        counting_rule=COMMIT_COUNTING_RULE,
         contributors=contributors_list,
         team_members=team_status,
     )
