@@ -29,7 +29,10 @@ export const Alert = ({
   const IconComponent = currentStyle.icon;
 
   return (
-    <div className={`flex items-start gap-3 p-3 rounded-lg border text-xs leading-relaxed transition-all duration-200 ${currentStyle.bg} ${className}`}>
+    <div
+      role="alert"
+      className={`flex items-start gap-3 p-3 rounded-lg border text-xs leading-relaxed transition-all duration-200 ${currentStyle.bg} ${className}`}
+    >
       <IconComponent size={16} className={`shrink-0 mt-0.5 ${currentStyle.iconColor}`} />
       <div>
         {title && <h4 className="font-semibold mb-0.5">{title}</h4>}

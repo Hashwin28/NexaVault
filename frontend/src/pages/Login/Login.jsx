@@ -38,13 +38,14 @@ export const Login = () => {
 
   const validateForm = () => {
     const errors = {};
+    const trimmedEmail = email.trim();
     if (mode === 'register' && !fullName.trim()) {
       errors.fullName = 'Full name is required';
     }
 
-    if (!email.trim()) {
+    if (!trimmedEmail) {
       errors.email = 'Email address is required';
-    } else if (email.includes('@') && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    } else if (trimmedEmail.includes('@') && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       errors.email = 'Please enter a valid email address';
     }
 
@@ -71,17 +72,18 @@ export const Login = () => {
     }
 
     setIsSubmitting(true);
+    const trimmedEmail = email.trim();
 
     try {
       if (mode === 'register') {
-        const newUser = await register(email, password, fullName);
+        const newUser = await register(trimmedEmail, password, fullName.trim());
         setAlert({
           type: 'success',
           title: 'Account Created',
           message: `Welcome, ${newUser.full_name}! Your student account is active.`,
         });
       } else {
-        const activeUser = await login(email, password);
+        const activeUser = await login(trimmedEmail, password);
         setAlert({
           type: 'success',
           title: 'Authentication Successful',

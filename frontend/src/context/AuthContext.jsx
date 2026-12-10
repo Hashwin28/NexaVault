@@ -28,10 +28,15 @@ export const AuthProvider = ({ children }) => {
           setUser(userData);
           setToken(storedToken);
         } catch (err) {
-          console.warn('Stored JWT invalid or expired:', err.message);
-          localStorage.removeItem('nexavault_jwt_token');
-          setToken(null);
-          setUser(null);
+          console.warn('Session verification failed:', err.message);
+          // Only clear stored token when the server explicitly rejects credentials/account
+          if (err.status === 401 || err.status === 403 || err.status === 400) {
+            localStorage.removeItem('nexavault_jwt_token');
+            setToken(null);
+            setUser(null);
+          } else {
+            setError(err.message);
+          }
         }
       }
       setIsLoading(false);
@@ -41,35 +46,29 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const login = async (email, password) => {
-    setIsLoading(true);
     setError(null);
     try {
       const res = await authApi.login(email, password);
+      localStorage.setItem('nexavault_jwt_token', res.access_token);
       setToken(res.access_token);
       setUser(res.user);
-      localStorage.setItem('nexavault_jwt_token', res.access_token);
-      setIsLoading(false);
       return res.user;
     } catch (err) {
       setError(err.message);
-      setIsLoading(false);
       throw err;
     }
   };
 
   const register = async (email, password, fullName, role) => {
-    setIsLoading(true);
     setError(null);
     try {
       const res = await authApi.register(email, password, fullName, role);
+      localStorage.setItem('nexavault_jwt_token', res.access_token);
       setToken(res.access_token);
       setUser(res.user);
-      localStorage.setItem('nexavault_jwt_token', res.access_token);
-      setIsLoading(false);
       return res.user;
     } catch (err) {
       setError(err.message);
-      setIsLoading(false);
       throw err;
     }
   };
@@ -79,7 +78,7 @@ export const AuthProvider = ({ children }) => {
     setToken(null);
     setUser(null);
     setError(null);
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && window.location.hash) {
       window.location.hash = '';
     }
   };
