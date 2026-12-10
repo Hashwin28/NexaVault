@@ -23,6 +23,8 @@ from app.schemas.project import (
     ProjectThreadResponse,
     ProjectProgressResponse,
     ProjectProgressUpdate,
+    ProjectResearchFlagUpdate,
+    VALID_RESEARCH_FLAGS,
     ProjectReviewsResponse,
     ProjectReviewItem,
     StaffProjectOversightItem,
@@ -89,11 +91,15 @@ def build_project_response(project: Project, db: Session) -> ProjectResponse:
         group_name=project.group.name if project.group else f"Group #{project.group_id}",
         name=project.name,
         description=project.description,
+        abstract=project.abstract,
         created_at=project.created_at,
         members=members_list,
         github_repo_url=github_url,
         progress_percentage=prog_pct,
         milestone_status=project.milestone_status or "IN_PROGRESS",
+        research_flag=project.research_flag,
+        research_flagged_at=project.research_flagged_at,
+        research_flagged_by_name=project.research_flagger.full_name if project.research_flagger else None,
     )
 
 @router.post("/", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -121,6 +127,7 @@ def create_project(
         group_id=group.id,
         name=project_in.name.strip(),
         description=project_in.description.strip() if project_in.description else None,
+        abstract=project_in.abstract.strip(),
         created_by=current_student.id
     )
     db.add(new_project)
@@ -149,13 +156,17 @@ def create_project(
 @router.get("/staff/oversight", response_model=List[StaffProjectOversightItem])
 def list_staff_projects_oversight(
     workspace_id: Optional[str] = Query(None),
+    research_flag: Optional[str] = Query(
+        None,
+        description="Filter by research flag: CONFERENCE_PAPER, JOURNAL_PAPER, PATENT, ANY_RESEARCH, or UNFLAGGED",
+    ),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
     """
-    Staff lists all projects across all authorized workspaces (or filtered by workspace_id)
-    with detailed oversight metrics: group info, members, submissions count,
-    latest submission status, grading status, and results publication status.
+    Staff lists all projects across all authorized workspaces (or filtered by workspace_id
+    and/or research_flag) with detailed oversight metrics: group info, members, submissions count,
+    latest submission status, grading status, results publication status, and research classification.
     """
     ws_staff = db.query(WorkspaceStaff.workspace_id).filter(WorkspaceStaff.user_id == current_staff.id).all()
     owned_ws = db.query(Workspace.id).filter(Workspace.owner_id == current_staff.id).all()
@@ -174,7 +185,7 @@ def list_staff_projects_oversight(
     if not target_ws_ids:
         return []
 
-    projects = (
+    query = (
         db.query(Project)
         .options(
             joinedload(Project.workspace),
@@ -182,13 +193,28 @@ def list_staff_projects_oversight(
             .joinedload(Group.memberships)
             .joinedload(GroupMembership.user),
             joinedload(Project.github_link),
+            joinedload(Project.research_flagger),
             joinedload(Project.submissions).joinedload(Submission.round),
             joinedload(Project.submissions).joinedload(Submission.versions).joinedload(SubmissionVersion.review).joinedload(Review.result_entries),
         )
         .filter(Project.workspace_id.in_(target_ws_ids))
-        .order_by(Project.created_at.desc())
-        .all()
     )
+
+    if research_flag is not None and research_flag.strip():
+        normalized_flag = research_flag.strip().upper()
+        if normalized_flag in ("ANY_RESEARCH", "RESEARCH"):
+            query = query.filter(Project.research_flag.isnot(None))
+        elif normalized_flag in ("UNFLAGGED", "NONE"):
+            query = query.filter(Project.research_flag.is_(None))
+        elif normalized_flag in VALID_RESEARCH_FLAGS:
+            query = query.filter(Project.research_flag == normalized_flag)
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid research_flag filter. Must be CONFERENCE_PAPER, JOURNAL_PAPER, PATENT, ANY_RESEARCH, or UNFLAGGED.",
+            )
+
+    projects = query.order_by(Project.created_at.desc()).all()
 
     items = []
     for proj in projects:
@@ -243,6 +269,7 @@ def list_staff_projects_oversight(
                 project_id=proj.id,
                 name=proj.name,
                 description=proj.description,
+                abstract=proj.abstract,
                 created_at=proj.created_at,
                 progress_percentage=prog_pct,
                 github_repo_url=github_url,
@@ -258,6 +285,9 @@ def list_staff_projects_oversight(
                 latest_submission_status=latest_sub_status,
                 grading_status=grading_status,
                 results_status=results_status,
+                research_flag=proj.research_flag,
+                research_flagged_at=proj.research_flagged_at,
+                research_flagged_by_name=proj.research_flagger.full_name if proj.research_flagger else None,
             )
         )
 
@@ -883,6 +913,78 @@ def get_project_progress_endpoint(
     data = get_project_progress_details(db, project_id)
     return ProjectProgressResponse(**data)
 
+
+@router.patch("/{project_id}/research-flag", response_model=ProjectResponse)
+def update_project_research_flag(
+    project_id: int,
+    payload: ProjectResearchFlagUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Faculty/Staff research classification endpoint.
+    Allows assigned workspace staff or superadmin to flag a project as
+    CONFERENCE_PAPER, JOURNAL_PAPER, or PATENT, or clear the flag (null).
+    """
+    project = (
+        db.query(Project)
+        .options(
+            joinedload(Project.workspace),
+            joinedload(Project.group),
+            joinedload(Project.github_link),
+            joinedload(Project.research_flagger),
+        )
+        .filter(Project.id == project_id)
+        .first()
+    )
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found.",
+        )
+
+    if not (is_workspace_staff(db, current_user.id, project.workspace_id) or current_user.role == "SUPERADMIN"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only assigned workspace faculty/staff or superadmin can update project research flags.",
+        )
+
+    old_flag = project.research_flag
+    new_flag = payload.research_flag
+
+    if new_flag is None:
+        project.research_flag = None
+        project.research_flagged_at = None
+        project.research_flagged_by = None
+        action_detail = "Cleared research classification flag"
+    else:
+        project.research_flag = new_flag
+        project.research_flagged_at = datetime.now(timezone.utc)
+        project.research_flagged_by = current_user.id
+        action_detail = f"Flagged project for research as {new_flag}"
+
+    db.commit()
+    db.refresh(project)
+
+    invalidate_project(project_id, project.workspace_id)
+
+    log_audit(
+        db=db,
+        action_type="project_research_flag_updated",
+        entity_type="project",
+        actor_id=current_user.id,
+        entity_id=project_id,
+        workspace_id=project.workspace_id,
+        new_value={
+            "project_name": project.name,
+            "old_research_flag": old_flag,
+            "new_research_flag": project.research_flag,
+            "summary": action_detail,
+        },
+    )
+
+    return build_project_response(project, db)
+
 @router.patch("/{project_id}/progress", response_model=ProjectProgressResponse)
 def update_project_progress_endpoint(
     project_id: int,
@@ -949,6 +1051,78 @@ def update_project_progress_endpoint(
 
     data = get_project_progress_details(db, project_id)
     return ProjectProgressResponse(**data)
+
+
+@router.patch("/{project_id}/research-flag", response_model=ProjectResponse)
+def update_project_research_flag(
+    project_id: int,
+    payload: ProjectResearchFlagUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Faculty/Staff research classification endpoint.
+    Allows assigned workspace staff or superadmin to flag a project as
+    CONFERENCE_PAPER, JOURNAL_PAPER, or PATENT, or clear the flag (null).
+    """
+    project = (
+        db.query(Project)
+        .options(
+            joinedload(Project.workspace),
+            joinedload(Project.group),
+            joinedload(Project.github_link),
+            joinedload(Project.research_flagger),
+        )
+        .filter(Project.id == project_id)
+        .first()
+    )
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found.",
+        )
+
+    if not (is_workspace_staff(db, current_user.id, project.workspace_id) or current_user.role == "SUPERADMIN"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only assigned workspace faculty/staff or superadmin can update project research flags.",
+        )
+
+    old_flag = project.research_flag
+    new_flag = payload.research_flag
+
+    if new_flag is None:
+        project.research_flag = None
+        project.research_flagged_at = None
+        project.research_flagged_by = None
+        action_detail = "Cleared research classification flag"
+    else:
+        project.research_flag = new_flag
+        project.research_flagged_at = datetime.now(timezone.utc)
+        project.research_flagged_by = current_user.id
+        action_detail = f"Flagged project for research as {new_flag}"
+
+    db.commit()
+    db.refresh(project)
+
+    invalidate_project(project_id, project.workspace_id)
+
+    log_audit(
+        db=db,
+        action_type="project_research_flag_updated",
+        entity_type="project",
+        actor_id=current_user.id,
+        entity_id=project_id,
+        workspace_id=project.workspace_id,
+        new_value={
+            "project_name": project.name,
+            "old_research_flag": old_flag,
+            "new_research_flag": project.research_flag,
+            "summary": action_detail,
+        },
+    )
+
+    return build_project_response(project, db)
 
 @router.get("/{project_id}/reviews", response_model=ProjectReviewsResponse)
 def get_project_reviews_endpoint(

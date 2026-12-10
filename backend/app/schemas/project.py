@@ -11,7 +11,11 @@ from pydantic import BaseModel, Field, ConfigDict, field_validator
 
 MAX_THREAD_MESSAGE_LENGTH = 2000
 MAX_LINK_LENGTH = 500
+ABSTRACT_MIN_WORDS = 300
+ABSTRACT_MAX_WORDS = 500
 MilestoneStatusType = Literal["BLOCKED", "IN_PROGRESS", "READY_FOR_REVIEW"]
+ResearchFlagType = Literal["CONFERENCE_PAPER", "JOURNAL_PAPER", "PATENT"]
+VALID_RESEARCH_FLAGS = {"CONFERENCE_PAPER", "JOURNAL_PAPER", "PATENT"}
 
 
 def _validate_non_empty_message(v: str, max_len: int = MAX_THREAD_MESSAGE_LENGTH) -> str:
@@ -120,6 +124,23 @@ class ProjectCreate(BaseModel):
     workspace_id: str = Field(..., min_length=1, max_length=100, description="Workspace ID")
     name: str = Field(..., min_length=1, max_length=255, description="Project title")
     description: Optional[str] = Field(None, description="Project description")
+    abstract: str = Field(..., description="Project abstract (300 to 500 words)")
+
+    @field_validator("abstract")
+    @classmethod
+    def validate_abstract_word_count(cls, v: str) -> str:
+        if not isinstance(v, str):
+            raise ValueError("Project abstract must be text.")
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Project abstract is required (300 to 500 words).")
+        word_count = len(cleaned.split())
+        if word_count < ABSTRACT_MIN_WORDS or word_count > ABSTRACT_MAX_WORDS:
+            raise ValueError(
+                f"Project abstract must be between {ABSTRACT_MIN_WORDS} and {ABSTRACT_MAX_WORDS} words "
+                f"(currently {word_count} words)."
+            )
+        return cleaned
 
 class ProjectMemberInfo(BaseModel):
     id: int
@@ -136,13 +157,35 @@ class ProjectResponse(BaseModel):
     group_name: str
     name: str
     description: Optional[str] = None
+    abstract: Optional[str] = None
     created_at: datetime
     members: List[ProjectMemberInfo] = []
     github_repo_url: Optional[str] = None
     progress_percentage: Optional[float] = 0.0
     milestone_status: str = "IN_PROGRESS"
+    research_flag: Optional[str] = None
+    research_flagged_at: Optional[datetime] = None
+    research_flagged_by_name: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ProjectResearchFlagUpdate(BaseModel):
+    """Payload schema for faculty to flag or unflag a project for research output."""
+    research_flag: Optional[ResearchFlagType] = Field(
+        None,
+        description="Research output classification (CONFERENCE_PAPER, JOURNAL_PAPER, PATENT) or null to clear.",
+    )
+
+    @field_validator("research_flag", mode="before")
+    @classmethod
+    def normalize_research_flag(cls, v):
+        if v is None:
+            return None
+        if isinstance(v, str):
+            cleaned = v.strip().upper()
+            return cleaned if cleaned else None
+        return v
 
 class ApprovedRoundInfo(BaseModel):
     round_id: int
@@ -195,6 +238,7 @@ class StaffProjectOversightItem(BaseModel):
     project_id: int
     name: str
     description: Optional[str] = None
+    abstract: Optional[str] = None
     created_at: datetime
     progress_percentage: float = 0.0
     github_repo_url: Optional[str] = None
@@ -210,6 +254,9 @@ class StaffProjectOversightItem(BaseModel):
     latest_submission_status: Optional[str] = None
     grading_status: str  # "APPROVED", "IN_REVIEW", "REVISION_REQUESTED", "SUBMITTED", "PENDING"
     results_status: str  # "PUBLISHED", "DRAFT", "PENDING"
+    research_flag: Optional[str] = None
+    research_flagged_at: Optional[datetime] = None
+    research_flagged_by_name: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

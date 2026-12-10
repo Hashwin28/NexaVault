@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { groupApi } from '../../api/groupApi';
 import { useAuth } from '../../context/AuthContext';
+import { GroupAnnouncementsPanel } from '../../components/common/GroupAnnouncementsPanel';
 
 export const GroupsView = ({ onNavigate }) => {
   const { user } = useAuth();
@@ -326,6 +327,12 @@ export const GroupsView = ({ onNavigate }) => {
             </div>
 
           </div>
+
+          <GroupAnnouncementsPanel
+            groupId={group.id}
+            groupName={group.name}
+            isFaculty={false}
+          />
         </div>
       ) : (
         /* View: No Active Group (Create or Join) */

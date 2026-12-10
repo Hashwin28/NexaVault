@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { groupApi } from '../../api/groupApi';
 import { workspaceApi } from '../../api/workspaceApi';
+import { GroupAnnouncementsPanel } from '../../components/common/GroupAnnouncementsPanel';
 
 export const StaffGroupsView = ({ onSelectProject }) => {
   const [groups, setGroups] = useState([]);
@@ -523,6 +524,14 @@ export const StaffGroupsView = ({ onSelectProject }) => {
                     ))}
                   </div>
                 </div>
+              )}
+              {/* Group-Specific Announcements & Student Messages */}
+              {activeGroupDetail?.id && (
+                <GroupAnnouncementsPanel
+                  groupId={activeGroupDetail.id}
+                  groupName={activeGroupDetail.name}
+                  isFaculty={true}
+                />
               )}
             </div>
 

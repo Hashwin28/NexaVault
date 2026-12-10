@@ -29,6 +29,7 @@ import {
   ProjectFeedbackThread,
   getMilestoneStatusMeta,
 } from '../../components/common/ProjectFeedbackThread';
+import { getResearchFlagMeta } from '../../components/common/researchFlagConfig';
 
 const VALID_SECTIONS = ['overview', 'submissions', 'github', 'progress', 'review', 'results'];
 
@@ -177,6 +178,14 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
   const [createWorkspaceId, setCreateWorkspaceId] = useState('');
   const [createProjectName, setCreateProjectName] = useState('');
   const [createProjectDesc, setCreateProjectDesc] = useState('');
+  const [createProjectAbstract, setCreateProjectAbstract] = useState('');
+
+  const countWords = (text) => {
+    const trimmed = (text || '').trim();
+    return trimmed ? trimmed.split(/\s+/).length : 0;
+  };
+  const abstractWordCount = countWords(createProjectAbstract);
+  const isAbstractValid = abstractWordCount >= 300 && abstractWordCount <= 500;
   const [creatingProject, setCreatingProject] = useState(false);
 
 
@@ -430,6 +439,10 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
   const handleCreateProject = async (e) => {
     e.preventDefault();
     if (!createWorkspaceId.trim() || !createProjectName.trim()) return;
+    if (!isAbstractValid) {
+      setError(`Project abstract must be between 300 and 500 words (currently ${abstractWordCount} words).`);
+      return;
+    }
 
     setCreatingProject(true);
     setError(null);
@@ -437,12 +450,14 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
       const newProj = await projectApi.createProject(
         createWorkspaceId.trim(),
         createProjectName.trim(),
-        createProjectDesc.trim() || null
+        createProjectDesc.trim() || null,
+        createProjectAbstract.trim()
       );
       setSuccessMsg(`Project "${newProj.name}" created successfully!`);
       setShowCreateModal(false);
       setCreateProjectName('');
       setCreateProjectDesc('');
+      setCreateProjectAbstract('');
       await loadInitialData();
       await selectProjectById(newProj.id);
     } catch (err) {
@@ -625,7 +640,7 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
         {/* Modal: Create Project */}
         {showCreateModal && (
           <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-vault-surface border border-teal-500/30 rounded-2xl p-6 max-w-md w-full space-y-5 animate-in fade-in">
+            <div className="bg-vault-surface border border-teal-500/30 rounded-2xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto space-y-5 animate-in fade-in">
               <div className="flex items-center justify-between pb-3 border-b border-vault-border">
                 <h3 className="text-sm font-bold text-white font-mono uppercase">Create Course Project</h3>
                 <button onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-white">✕</button>
@@ -666,13 +681,48 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
                     Description <span className="text-slate-500 font-normal">(Optional)</span>
                   </label>
                   <textarea
-                    rows={3}
+                    rows={2}
                     placeholder="Brief description of the deliverable architecture..."
                     value={createProjectDesc}
                     onChange={(e) => setCreateProjectDesc(e.target.value)}
                     disabled={creatingProject}
                     className="w-full px-3 py-2 rounded-lg bg-vault-canvas border border-vault-border text-white text-xs focus:outline-none focus:border-teal-500/60"
                   />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-slate-300">
+                      Project Abstract * <span className="text-slate-500 font-normal">(300–500 words)</span>
+                    </label>
+                    <span
+                      className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
+                        isAbstractValid
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : abstractWordCount > 0
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                          : 'bg-slate-800 text-slate-400 border-vault-border'
+                      }`}
+                    >
+                      {abstractWordCount} / 300–500 words
+                    </span>
+                  </div>
+                  <textarea
+                    rows={7}
+                    required
+                    placeholder="Write a comprehensive project abstract (300 to 500 words) covering problem statement, methodology, expected outcomes, and research/technical scope..."
+                    value={createProjectAbstract}
+                    onChange={(e) => setCreateProjectAbstract(e.target.value)}
+                    disabled={creatingProject}
+                    className="w-full px-3 py-2 rounded-lg bg-vault-canvas border border-vault-border text-white text-xs leading-relaxed focus:outline-none focus:border-teal-500/60"
+                  />
+                  {abstractWordCount > 0 && !isAbstractValid && (
+                    <p className="text-[11px] text-amber-400 mt-1">
+                      {abstractWordCount < 300
+                        ? `Add ${300 - abstractWordCount} more word${300 - abstractWordCount === 1 ? '' : 's'} to reach the 300-word minimum.`
+                        : `Remove ${abstractWordCount - 500} word${abstractWordCount - 500 === 1 ? '' : 's'} to stay within the 500-word limit.`}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex justify-end gap-2 pt-2">
@@ -685,8 +735,8 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
                   </button>
                   <button
                     type="submit"
-                    disabled={creatingProject || !createProjectName.trim()}
-                    className="px-4 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold"
+                    disabled={creatingProject || !createProjectName.trim() || !isAbstractValid}
+                    className="px-4 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     Create Project
                   </button>
@@ -719,6 +769,16 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
             >
               {getMilestoneStatusMeta(currentProject.milestone_status).label}
             </span>
+            {getResearchFlagMeta(currentProject.research_flag) && (
+              <span
+                className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border uppercase ${
+                  getResearchFlagMeta(currentProject.research_flag).badgeClass
+                }`}
+                title="Flagged by faculty for research output"
+              >
+                Research: {getResearchFlagMeta(currentProject.research_flag).label}
+              </span>
+            )}
           </div>
           <h2 className="text-2xl font-bold text-white tracking-tight font-sans">
             {currentProject.name}
@@ -814,6 +874,20 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
               <h3 className="text-sm font-mono uppercase tracking-wider text-slate-400">Description</h3>
               <p className="text-xs text-slate-200 leading-relaxed mt-1">
                 {currentProject.description || 'No detailed description specified.'}
+              </p>
+            </div>
+
+            <div className="pt-4 border-t border-vault-border/50">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-mono uppercase tracking-wider text-slate-400">Project Abstract</h3>
+                {currentProject.abstract && (
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {countWords(currentProject.abstract)} words
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-200 leading-relaxed mt-1.5 whitespace-pre-line">
+                {currentProject.abstract || 'No project abstract provided.'}
               </p>
             </div>
 
@@ -1017,7 +1091,7 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
             {/* Submission Modal */}
             {showSubmitModal && selectedRoundForSubmit && (
               <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-                <div className="bg-vault-surface border border-teal-500/30 rounded-2xl p-6 max-w-md w-full space-y-5 animate-in fade-in">
+                <div className="bg-vault-surface border border-teal-500/30 rounded-2xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto space-y-5 animate-in fade-in">
                   <div className="flex items-center justify-between pb-3 border-b border-vault-border">
                     <h3 className="text-sm font-bold text-white font-mono uppercase">
                       Submit Deliverable: {selectedRoundForSubmit.title}
