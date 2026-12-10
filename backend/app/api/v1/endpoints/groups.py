@@ -1,11 +1,11 @@
 import random
 import string
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
 from sqlalchemy.orm import Session, joinedload
-from app.api.deps import get_db, get_current_student, get_current_staff
+from app.api.deps import get_db, get_current_user, get_current_student, get_current_staff
 from app.models.user import User
-from app.models.group import Group, GroupMembership
+from app.models.group import Group, GroupMembership, GroupAnnouncement
 from app.models.workspace import Workspace, WorkspaceGroup, WorkspaceStaff
 from app.models.project import Project
 from app.models.review import ReviewRound, Submission, SubmissionVersion, Review, ResultEntry
@@ -19,6 +19,8 @@ from app.schemas.group import (
     GroupEnrollRequest,
     GroupMessageResponse,
     StaffGroupOversightItem,
+    GroupAnnouncementCreate,
+    GroupAnnouncementResponse,
 )
 from app.core.permissions import get_user_active_group, is_user_group_member, is_workspace_staff
 from app.services.audit_service import log_audit
@@ -800,3 +802,141 @@ def get_staff_group_oversight_detail(
         review_status=review_status,
         results_status=results_status,
     )
+
+
+# ---------------------------------------------------------------------------
+# Per-Group Announcements & Faculty-Student Group Messaging
+# ---------------------------------------------------------------------------
+
+def _require_group_channel_access(db: Session, current_user: User, group_id: int) -> Tuple[Group, bool]:
+    """
+    Verifies that the user is authorized to read/post in this group's private channel.
+    Returns (group, is_faculty).
+    - Superadmin / assigned workspace staff for any workspace the group is enrolled in -> is_faculty=True
+    - Active student member of this specific group -> is_faculty=False
+    - Non-members and unaffiliated staff -> 403 Forbidden
+    """
+    group = db.query(Group).filter(Group.id == group_id, Group.is_deleted == False).first()
+    if not group:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Group not found.",
+        )
+
+    role_lower = (current_user.role or "").lower()
+    if role_lower == "superadmin":
+        return group, True
+
+    if role_lower in ("staff", "teacher"):
+        enrolled_ws_ids = [
+            row[0]
+            for row in db.query(WorkspaceGroup.workspace_id)
+            .filter(WorkspaceGroup.group_id == group_id)
+            .all()
+        ]
+        if any(is_workspace_staff(db, current_user.id, ws_id) for ws_id in enrolled_ws_ids):
+            return group, True
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have faculty access to this group.",
+        )
+
+    if is_user_group_member(db, current_user.id, group_id):
+        return group, False
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only members of this group or its faculty can access group announcements and messages.",
+    )
+
+
+def _serialize_group_announcement(item: GroupAnnouncement) -> GroupAnnouncementResponse:
+    return GroupAnnouncementResponse(
+        id=item.id,
+        group_id=item.group_id,
+        author_id=item.author_id,
+        author_name=item.author.full_name if item.author else f"User #{item.author_id}",
+        author_role=item.author.role if item.author else "student",
+        message_type=item.message_type,
+        title=item.title,
+        content=item.content,
+        created_at=item.created_at,
+    )
+
+
+@router.get("/{group_id}/announcements", response_model=List[GroupAnnouncementResponse])
+def list_group_announcements(
+    group_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    List all faculty announcements and student-faculty messages for a specific group.
+    Strictly scoped to members of that group and its subjected faculty.
+    """
+    _require_group_channel_access(db, current_user, group_id)
+    items = (
+        db.query(GroupAnnouncement)
+        .options(joinedload(GroupAnnouncement.author))
+        .filter(GroupAnnouncement.group_id == group_id)
+        .order_by(GroupAnnouncement.created_at.asc())
+        .all()
+    )
+    return [_serialize_group_announcement(item) for item in items]
+
+
+@router.post(
+    "/{group_id}/announcements",
+    response_model=GroupAnnouncementResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def post_group_announcement(
+    group_id: int,
+    payload: GroupAnnouncementCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Post an announcement (faculty only) or message (group student members & faculty)
+    to a specific group's private channel.
+    """
+    group, is_faculty = _require_group_channel_access(db, current_user, group_id)
+
+    if payload.message_type == "ANNOUNCEMENT" and not is_faculty:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only faculty can send announcements. Students can send messages to faculty.",
+        )
+
+    effective_type = payload.message_type if is_faculty else "MESSAGE"
+    effective_title = payload.title if (is_faculty and effective_type == "ANNOUNCEMENT") else None
+
+    entry = GroupAnnouncement(
+        group_id=group.id,
+        author_id=current_user.id,
+        message_type=effective_type,
+        title=effective_title,
+        content=payload.content,
+    )
+    db.add(entry)
+    db.flush()
+
+    client_ip = request.client.host if request.client else None
+    log_audit(
+        db=db,
+        actor_id=current_user.id,
+        action_type="GROUP_ANNOUNCEMENT_POSTED" if effective_type == "ANNOUNCEMENT" else "GROUP_MESSAGE_POSTED",
+        entity_type="GROUP",
+        entity_id=group.id,
+        new_value={
+            "group_name": group.name,
+            "message_type": effective_type,
+            "title": effective_title,
+        },
+        ip_address=client_ip,
+    )
+
+    db.commit()
+    db.refresh(entry)
+    return _serialize_group_announcement(entry)

@@ -9,10 +9,12 @@ import {
   ProjectFeedbackThread,
   getMilestoneStatusMeta,
 } from '../../components/common/ProjectFeedbackThread';
+import { RESEARCH_FLAG_OPTIONS, getResearchFlagMeta } from '../../components/common/researchFlagConfig';
+import { GroupAnnouncementsPanel } from '../../components/common/GroupAnnouncementsPanel';
 
 const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: 'M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z' },
-  { id: 'group', label: 'Group & Members', icon: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z' },
+  { id: 'announcements', label: 'Group Announcements', icon: 'M11 5.882V19.24a1.76 1.76 0 01-3.417.592l-2.147-6.15M18 13a3 3 0 100-6M5.436 13.683A4.001 4.001 0 017 6h1.832c4.1 0 7.625-1.234 9.168-3v14c-1.543-1.766-5.067-3-9.168-3H7a3.988 3.988 0 01-1.564-.317z' },
   { id: 'submissions', label: 'Submissions', icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
   { id: 'github', label: 'GitHub', icon: 'M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4' },
   { id: 'progress', label: 'Progress', icon: 'M13 7h8m0 0v8m0-8l-8 8-4-4-6 6' },
@@ -42,6 +44,7 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
   const [progressDetails, setProgressDetails] = useState(null);
   const [progressInput, setProgressInput] = useState('');
   const [savingProgress, setSavingProgress] = useState(false);
+  const [savingResearchFlag, setSavingResearchFlag] = useState(false);
 
   // Score correction modal
   const [correctionTarget, setCorrectionTarget] = useState(null);
@@ -386,6 +389,42 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
     }
   };
 
+  const handleResearchFlagUpdate = async (nextFlag) => {
+    const normalized = nextFlag || null;
+    if ((oversightData?.project?.research_flag || null) === normalized) return;
+    setSavingResearchFlag(true);
+    setError(null);
+    try {
+      const updated = await projectApi.updateResearchFlag(projectId, normalized);
+      setOversightData((prev) => {
+        if (!prev) return prev;
+        const nextData = {
+          ...prev,
+          project: {
+            ...prev.project,
+            research_flag: updated.research_flag ?? normalized,
+            research_flagged_at: updated.research_flagged_at ?? null,
+            research_flagged_by_name: updated.research_flagged_by_name ?? null,
+          },
+        };
+        if (cacheRef.current[projectId]) {
+          cacheRef.current[projectId].oversight = nextData;
+        }
+        return nextData;
+      });
+      const meta = getResearchFlagMeta(updated.research_flag);
+      setSuccess(
+        meta
+          ? `Project flagged for research as ${meta.label}.`
+          : 'Research classification flag cleared.'
+      );
+    } catch (err) {
+      setError(err.message || 'Failed to update research classification flag.');
+    } finally {
+      setSavingResearchFlag(false);
+    }
+  };
+
   const handlePublishResults = async (roundId = null) => {
     if (!oversightData?.project?.workspace_id) return;
     const wsId = oversightData.project.workspace_id;
@@ -483,6 +522,15 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
                   {getMilestoneStatusMeta(project.milestone_status).label}
                 </span>
               )}
+              {getResearchFlagMeta(project?.research_flag) && (
+                <span
+                  className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border uppercase ${
+                    getResearchFlagMeta(project.research_flag).badgeClass
+                  }`}
+                >
+                  {getResearchFlagMeta(project.research_flag).label}
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-400 font-sans mt-0.5">
               Course: <strong className="text-slate-300">{project?.workspace_name}</strong> • Assigned Group:{' '}
@@ -575,6 +623,23 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
                   </span>
                 </div>
 
+                {/* Project Abstract (always visible in Faculty Overview) */}
+                <div className="p-4 rounded-lg bg-[#0B0F12] border border-[#1B262E] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-mono uppercase tracking-wider text-teal-400 font-semibold">
+                      Project Abstract
+                    </span>
+                    {project?.abstract && (
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {project.abstract.trim().split(/\s+/).length} words
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line font-sans">
+                    {project?.abstract || 'No project abstract submitted by the student group yet.'}
+                  </p>
+                </div>
+
                 <div className="space-y-2 pt-2 border-t border-[#1B262E]">
                   <div className="flex justify-between items-center text-xs">
                     <span className="text-slate-400 font-mono">Weighted Course Progress</span>
@@ -585,6 +650,57 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
                       className="bg-gradient-to-r from-teal-500 to-emerald-400 h-full rounded-full transition-all duration-500"
                       style={{ width: `${progressPct}%` }}
                     />
+                  </div>
+                </div>
+
+                {/* Faculty Research Output Classification */}
+                <div className="space-y-2 pt-3 border-t border-[#1B262E]">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-semibold text-slate-200 font-sans">
+                        Research Output Classification
+                      </span>
+                      <p className="text-[11px] text-slate-400 font-sans">
+                        Flag this project if it is intended for a conference paper, journal paper, or patent.
+                      </p>
+                    </div>
+                    {project?.research_flagged_by_name && project?.research_flag && (
+                      <span className="text-[10px] font-mono text-slate-400">
+                        Flagged by {project.research_flagged_by_name}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={savingResearchFlag}
+                      onClick={() => handleResearchFlagUpdate(null)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-sans font-medium border transition-all disabled:opacity-50 ${
+                        !project?.research_flag
+                          ? 'bg-slate-700/40 text-slate-100 border-slate-500/50'
+                          : 'bg-[#0B0F12] text-slate-400 border-[#1B262E] hover:text-slate-200 hover:border-slate-700'
+                      }`}
+                    >
+                      Not Flagged
+                    </button>
+                    {RESEARCH_FLAG_OPTIONS.map((opt) => {
+                      const isSelected = project?.research_flag === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          disabled={savingResearchFlag}
+                          onClick={() => handleResearchFlagUpdate(opt.value)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-sans font-medium border transition-all disabled:opacity-50 ${
+                            isSelected
+                              ? opt.badgeClass
+                              : 'bg-[#0B0F12] text-slate-400 border-[#1B262E] hover:text-slate-200 hover:border-slate-700'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -612,10 +728,10 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
                 <div className="flex justify-between items-center">
                   <h4 className="text-sm font-bold text-slate-200">Group Snapshot</h4>
                   <button
-                    onClick={() => setActiveSection('group')}
+                    onClick={() => setActiveSection('announcements')}
                     className="text-xs text-teal-400 hover:underline font-mono"
                   >
-                    View All →
+                    Announcements →
                   </button>
                 </div>
                 <div className="space-y-2">
@@ -673,42 +789,13 @@ export const StaffProjectDetailView = ({ projectId, initialSection, onBack }) =>
         </div>
       )}
 
-      {/* Tab 2: Group & Members */}
-      {activeSection === 'group' && (
-        <div className="space-y-6">
-          <div className="bg-[#11181C] p-6 rounded-xl border border-[#1B262E] space-y-4">
-            <div className="flex justify-between items-center">
-              <div>
-                <h3 className="text-base font-bold text-slate-100 font-sans">Assigned Group Roster</h3>
-                <p className="text-xs text-slate-400 font-sans mt-0.5">
-                  Members registered in group: <strong className="text-teal-400">{project?.group_name}</strong>
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-              {(project?.members || []).map((m) => (
-                <div
-                  key={m.id}
-                  className="p-4 bg-[#0B0F12] rounded-xl border border-[#1B262E] flex justify-between items-center text-xs"
-                >
-                  <div className="space-y-1">
-                    <div className="font-bold text-slate-200 text-sm">{m.full_name || m.email}</div>
-                    <div className="text-slate-400 font-mono">{m.email}</div>
-                  </div>
-                  <span className="font-mono text-xs px-2.5 py-1 rounded bg-teal-500/10 text-teal-400 border border-teal-500/20">
-                    ID #{m.id}
-                  </span>
-                </div>
-              ))}
-              {(!project?.members || project.members.length === 0) && (
-                <div className="col-span-2 py-8 text-center text-xs font-mono text-slate-500 border border-dashed border-[#1B262E] rounded-lg">
-                  No members found in this group.
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+      {/* Tab 2: Group Announcements & Messages */}
+      {activeSection === 'announcements' && project?.group_id && (
+        <GroupAnnouncementsPanel
+          groupId={project.group_id}
+          groupName={project.group_name}
+          isFaculty={true}
+        />
       )}
 
       {/* Tab 3: Submissions */}

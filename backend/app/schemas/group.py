@@ -6,7 +6,7 @@ invitation joins, and team membership responses.
 """
 
 from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Literal
 import re
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 
@@ -137,5 +137,45 @@ class StaffGroupOversightItem(BaseModel):
     submissions: List[StaffGroupSubmissionSummary] = []
     review_status: str  # "APPROVED", "IN_REVIEW", "REVISION_REQUESTED", "SUBMITTED", "PENDING_REVIEW", "NO_SUBMISSION"
     results_status: str  # "PUBLISHED", "DRAFT", "PENDING"
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+# --- GROUP ANNOUNCEMENTS & MESSAGING SCHEMAS ---
+
+class GroupAnnouncementCreate(BaseModel):
+    message_type: Literal["ANNOUNCEMENT", "MESSAGE"] = "MESSAGE"
+    title: Optional[str] = Field(None, max_length=200, description="Optional title for faculty announcements")
+    content: str = Field(..., min_length=1, max_length=2000, description="Announcement or message content")
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned if cleaned else None
+
+    @field_validator("content")
+    @classmethod
+    def clean_content(cls, v: str) -> str:
+        if not isinstance(v, str):
+            raise ValueError("Message content must be text.")
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Message content cannot be empty.")
+        return cleaned
+
+
+class GroupAnnouncementResponse(BaseModel):
+    id: int
+    group_id: int
+    author_id: int
+    author_name: str
+    author_role: str
+    message_type: str
+    title: Optional[str] = None
+    content: str
+    created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

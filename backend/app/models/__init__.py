@@ -1,6 +1,6 @@
 from app.db.base import Base
 from app.models.user import User, RefreshToken, EmailToken
-from app.models.group import Group, GroupMembership
+from app.models.group import Group, GroupMembership, GroupAnnouncement
 from app.models.workspace import Workspace, WorkspaceStaff, WorkspaceStaffRequest, WorkspaceGroup, WorkspaceNotice
 from app.models.project import Project, ProjectUpdate, UpdateComment
 from app.models.review import ReviewRound, Submission, SubmissionVersion, Review, ResultEntry, ResultCorrection
@@ -15,6 +15,7 @@ __all__ = [
     "EmailToken",
     "Group",
     "GroupMembership",
+    "GroupAnnouncement",
     "Workspace",
     "WorkspaceStaff",
     "WorkspaceStaffRequest",

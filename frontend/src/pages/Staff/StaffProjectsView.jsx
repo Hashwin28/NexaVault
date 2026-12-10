@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { projectApi } from '../../api/projectApi';
 import { workspaceApi } from '../../api/workspaceApi';
+import { RESEARCH_FLAG_OPTIONS, getResearchFlagMeta } from '../../components/common/researchFlagConfig';
 
 export const StaffProjectsView = ({ onSelectProject }) => {
   const [projects, setProjects] = useState([]);
@@ -9,6 +10,8 @@ export const StaffProjectsView = ({ onSelectProject }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [gradingFilter, setGradingFilter] = useState('ALL');
   const [resultsFilter, setResultsFilter] = useState('ALL');
+  const [researchFilter, setResearchFilter] = useState('ALL');
+  const [updatingFlagId, setUpdatingFlagId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -42,6 +45,31 @@ export const StaffProjectsView = ({ onSelectProject }) => {
     }
   };
 
+  const handleResearchFlagChange = async (projectId, nextFlag) => {
+    const normalized = nextFlag || null;
+    setUpdatingFlagId(projectId);
+    setError(null);
+    try {
+      const updated = await projectApi.updateResearchFlag(projectId, normalized);
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.project_id === projectId
+            ? {
+                ...p,
+                research_flag: updated.research_flag ?? normalized,
+                research_flagged_at: updated.research_flagged_at ?? null,
+                research_flagged_by_name: updated.research_flagged_by_name ?? null,
+              }
+            : p
+        )
+      );
+    } catch (err) {
+      setError(err.message || 'Failed to update research flag.');
+    } finally {
+      setUpdatingFlagId(null);
+    }
+  };
+
   const filteredProjects = useMemo(() => {
     return projects.filter((p) => {
       // Grading filter
@@ -49,6 +77,18 @@ export const StaffProjectsView = ({ onSelectProject }) => {
 
       // Results filter
       if (resultsFilter !== 'ALL' && p.results_status !== resultsFilter) return false;
+
+      // Research flag filter
+      if (researchFilter === 'ANY_RESEARCH' && !p.research_flag) return false;
+      if (researchFilter === 'UNFLAGGED' && p.research_flag) return false;
+      if (
+        researchFilter !== 'ALL' &&
+        researchFilter !== 'ANY_RESEARCH' &&
+        researchFilter !== 'UNFLAGGED' &&
+        p.research_flag !== researchFilter
+      ) {
+        return false;
+      }
 
       // Search text query
       if (!searchQuery.trim()) return true;
@@ -63,7 +103,7 @@ export const StaffProjectsView = ({ onSelectProject }) => {
       );
       return matchName || matchGroup || matchWs || matchMember;
     });
-  }, [projects, searchQuery, gradingFilter, resultsFilter]);
+  }, [projects, searchQuery, gradingFilter, resultsFilter, researchFilter]);
 
   const stats = useMemo(() => {
     const total = projects.length;
@@ -191,6 +231,25 @@ export const StaffProjectsView = ({ onSelectProject }) => {
           </select>
         </div>
 
+        {/* Research Flag filter */}
+        <div className="w-full sm:w-48">
+          <select
+            aria-label="Filter by research flag"
+            value={researchFilter}
+            onChange={(e) => setResearchFilter(e.target.value)}
+            className="w-full px-3 py-2 bg-[#0B0F12] border border-[#1B262E] rounded-lg text-xs text-slate-200 focus:outline-none focus:border-teal-500 font-sans"
+          >
+            <option value="ALL">All Research Flags</option>
+            <option value="ANY_RESEARCH">Any Research Output</option>
+            {RESEARCH_FLAG_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+            <option value="UNFLAGGED">Unflagged</option>
+          </select>
+        </div>
+
         {/* Search Input */}
         <div className="flex-1 relative">
           <input
@@ -247,6 +306,15 @@ export const StaffProjectsView = ({ onSelectProject }) => {
                     <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-teal-500/10 text-teal-400 border border-teal-500/20">
                       ID #{project.project_id}
                     </span>
+                    {getResearchFlagMeta(project.research_flag) && (
+                      <span
+                        className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border uppercase ${
+                          getResearchFlagMeta(project.research_flag).badgeClass
+                        }`}
+                      >
+                        {getResearchFlagMeta(project.research_flag).label}
+                      </span>
+                    )}
                     <span className="text-xs text-slate-400">
                       • {project.workspace_name}
                     </span>
@@ -332,9 +400,9 @@ export const StaffProjectsView = ({ onSelectProject }) => {
                 </div>
               </div>
 
-              {/* Sub-bar: Latest submission notes, GitHub link */}
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 text-xs text-slate-400 pt-1">
-                <div className="flex items-center gap-3">
+              {/* Sub-bar: Latest submission notes, Research Flag control, GitHub link */}
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs text-slate-400 pt-1">
+                <div className="flex items-center gap-3 flex-wrap">
                   <span>
                     Submissions: <strong className="text-slate-200 font-mono">{project.submission_count}</strong>
                   </span>
@@ -345,19 +413,39 @@ export const StaffProjectsView = ({ onSelectProject }) => {
                   )}
                 </div>
 
-                {project.github_repo_url ? (
-                  <a
-                    href={project.github_repo_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-teal-400 hover:underline font-mono text-[11px] flex items-center gap-1"
-                  >
-                    <span>GitHub Repo</span>
-                    <span>↗</span>
-                  </a>
-                ) : (
-                  <span className="text-slate-600 font-mono text-[11px]">No repo connected</span>
-                )}
+                <div className="flex items-center gap-3 flex-wrap">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-mono uppercase text-slate-500">Research:</span>
+                    <select
+                      aria-label={`Research flag for ${project.name}`}
+                      value={project.research_flag || ''}
+                      disabled={updatingFlagId === project.project_id}
+                      onChange={(e) => handleResearchFlagChange(project.project_id, e.target.value)}
+                      className="px-2 py-1 bg-[#0B0F12] border border-[#1B262E] rounded text-[11px] text-slate-200 focus:outline-none focus:border-teal-500 font-sans disabled:opacity-50"
+                    >
+                      <option value="">Not Flagged</option>
+                      {RESEARCH_FLAG_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {project.github_repo_url ? (
+                    <a
+                      href={project.github_repo_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-teal-400 hover:underline font-mono text-[11px] flex items-center gap-1"
+                    >
+                      <span>GitHub Repo</span>
+                      <span>↗</span>
+                    </a>
+                  ) : (
+                    <span className="text-slate-600 font-mono text-[11px]">No repo connected</span>
+                  )}
+                </div>
               </div>
             </div>
           ))}

@@ -31,4 +31,11 @@ export const groupApi = {
     apiRequest(`/groups/staff/oversight${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''}`),
   getStaffGroupDetail: (groupId) =>
     apiRequest(`/groups/${groupId}/oversight`),
+  getAnnouncements: (groupId) =>
+    apiRequest(`/groups/${groupId}/announcements`),
+  postAnnouncement: (groupId, payload) =>
+    apiRequest(`/groups/${groupId}/announcements`, {
+      method: 'POST',
+      body: payload,
+    }),
 };

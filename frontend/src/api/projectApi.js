@@ -8,14 +8,25 @@
 import { apiRequest } from './client';
 
 export const projectApi = {
-  createProject: (workspaceId, name, description = null) =>
+  createProject: (workspaceId, name, description = null, abstract = '') =>
     apiRequest('/projects/', {
       method: 'POST',
-      body: { workspace_id: workspaceId, name, ...(description ? { description } : {}) },
+      body: {
+        workspace_id: workspaceId,
+        name,
+        ...(description ? { description } : {}),
+        ...(abstract ? { abstract } : {}),
+      },
     }),
   getProject: (id, options = {}) => apiRequest(`/projects/${id}`, options),
-  getStaffProjects: (workspaceId = null, options = {}) =>
-    apiRequest(`/projects/staff/oversight${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''}`, options),
+  getStaffProjects: (workspaceId = null, options = {}) => {
+    const { researchFlag, ...fetchOptions } = options || {};
+    const params = new URLSearchParams();
+    if (workspaceId) params.set('workspace_id', workspaceId);
+    if (researchFlag && researchFlag !== 'ALL') params.set('research_flag', researchFlag);
+    const qs = params.toString();
+    return apiRequest(`/projects/staff/oversight${qs ? `?${qs}` : ''}`, fetchOptions);
+  },
   getStaffProjectOversight: (projectId, options = {}) =>
     apiRequest(`/projects/${projectId}/oversight`, options),
   getUpdates: (projectId, options = {}) => apiRequest(`/projects/${projectId}/updates`, options),
@@ -99,6 +110,11 @@ export const projectApi = {
     apiRequest(`/projects/${projectId}/progress`, {
       method: 'PATCH',
       body: data,
+    }),
+  updateResearchFlag: (projectId, researchFlag) =>
+    apiRequest(`/projects/${projectId}/research-flag`, {
+      method: 'PATCH',
+      body: { research_flag: researchFlag || null },
     }),
   getReviews: (projectId, options = {}) => apiRequest(`/projects/${projectId}/reviews`, options),
 };

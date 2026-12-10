@@ -220,11 +220,14 @@ def test_e2e_workflow_02_project_creation_and_github_sync(e2e_env, db_session):
     ))
     db_session.commit()
 
+    valid_abstract = " ".join(["distributed"] * 350)
+
     # Attempt project creation with 1 member -> must be rejected (min 2 members)
     fail_proj = client.post("/api/v1/projects/", json={
         "workspace_id": ws1.id,
         "name": f"Solo Project {uid}",
-        "description": "Disallowed solo project"
+        "description": "Disallowed solo project",
+        "abstract": valid_abstract,
     }, headers=s3_headers)
     assert fail_proj.status_code == 400
     assert "at least 2 members" in fail_proj.json()["detail"]
@@ -239,7 +242,8 @@ def test_e2e_workflow_02_project_creation_and_github_sync(e2e_env, db_session):
     proj_resp = client.post("/api/v1/projects/", json={
         "workspace_id": ws1.id,
         "name": f"Distributed Key-Value Store {uid}",
-        "description": "High throughput storage engine"
+        "description": "High throughput storage engine",
+        "abstract": valid_abstract,
     }, headers=s3_headers)
     assert proj_resp.status_code == 201, proj_resp.text
     proj_id = proj_resp.json()["id"]
