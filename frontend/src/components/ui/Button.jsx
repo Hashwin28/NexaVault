@@ -14,13 +14,13 @@ export const Button = ({
   className = '',
   ...props
 }) => {
-  const baseClasses = 'inline-flex items-center justify-center font-medium transition-all duration-150 rounded-lg select-none outline-none focus-visible:ring-2 focus-visible:ring-teal-400/50 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.995]';
+  const baseClasses = 'inline-flex items-center justify-center font-sans font-medium transition-all duration-150 rounded-lg select-none outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.995]';
 
   const variants = {
-    primary: 'bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold shadow-sm hover:shadow-teal-glow border border-teal-400/30',
-    secondary: 'bg-vault-elevated hover:bg-vault-surface text-slate-200 border border-vault-border hover:border-slate-700',
-    outline: 'bg-transparent hover:bg-vault-canvas text-slate-300 hover:text-white border border-vault-border hover:border-slate-600',
-    ghost: 'bg-transparent hover:bg-vault-elevated text-slate-400 hover:text-slate-200',
+    primary: 'bg-accent hover:bg-accent-hover text-white dark:text-stone-950 font-semibold border border-transparent',
+    secondary: 'bg-subtle hover:bg-surface text-ink border border-hairline',
+    outline: 'bg-transparent hover:bg-subtle text-ink-secondary hover:text-ink border border-hairline',
+    ghost: 'bg-transparent hover:bg-subtle text-ink-secondary hover:text-ink',
   };
 
   const sizes = {

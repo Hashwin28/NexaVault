@@ -21,16 +21,16 @@ export const Input = forwardRef(({
       {label && (
         <label 
           htmlFor={id} 
-          className="block text-xs font-medium text-slate-300 tracking-wide select-none"
+          className="block text-xs font-medium text-ink-secondary tracking-wide select-none"
         >
-          {label} {required && <span className="text-teal-400">*</span>}
+          {label} {required && <span className="text-accent">*</span>}
         </label>
       )}
 
       <div className="relative flex items-center">
         {Icon && (
-          <div className="absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400 transition-colors group-focus-within:text-teal-400">
-            <Icon size={18} strokeWidth={1.8} />
+          <div className="absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-ink-muted transition-colors group-focus-within:text-accent">
+            <Icon size={17} strokeWidth={1.5} />
           </div>
         )}
 
@@ -46,11 +46,11 @@ export const Input = forwardRef(({
           autoComplete={autoComplete}
           aria-invalid={!!error}
           className={`
-            w-full bg-vault-canvas/90 text-vault-heading placeholder-slate-500 text-sm font-sans rounded-lg
+            w-full bg-surface text-ink placeholder-ink-muted text-sm font-sans rounded-lg
             py-2.5 transition-all duration-150 outline-none
             ${Icon ? 'pl-10' : 'pl-3.5'}
             ${endAdornment ? 'pr-10' : 'pr-3.5'}
-            border ${error ? 'border-rose-500/80 focus:border-rose-500 focus:ring-1 focus:ring-rose-500/40' : 'border-vault-border hover:border-slate-700 focus:border-teal-500/80 focus:ring-2 focus:ring-teal-500/20 focus:bg-vault-canvas'}
+            border ${error ? 'border-rose-500/80 focus:border-rose-500 focus:ring-1 focus:ring-rose-500/30' : 'border-hairline hover:border-ink-muted focus:border-accent focus:ring-2 focus:ring-accent/20'}
             disabled:opacity-50 disabled:cursor-not-allowed
           `}
           {...props}

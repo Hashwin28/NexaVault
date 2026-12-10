@@ -1,6 +1,7 @@
 import React from 'react';
 import { Menu } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { ThemeToggle } from '../ui/ThemeToggle';
 
 export const StaffHeader = ({ activeTab, onOpenSidebar }) => {
   const { user } = useAuth();
@@ -39,12 +40,13 @@ export const StaffHeader = ({ activeTab, onOpenSidebar }) => {
         </div>
       </div>
 
-      <div className="flex items-center gap-4">
-        <div className="hidden sm:flex items-center gap-2 px-3 py-1 rounded bg-[#11181C] border border-[#1B262E] text-xs text-slate-300">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-          <span className="text-teal-400 font-medium">STAFF</span>
-          <span className="text-slate-600">|</span>
-          <span className="truncate max-w-[180px]">{user?.full_name || user?.email}</span>
+      <div className="flex items-center gap-2.5">
+        <ThemeToggle />
+        <div className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-lg bg-surface border border-hairline text-xs text-ink-secondary">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+          <span className="text-accent font-mono font-medium">STAFF</span>
+          <span className="text-ink-muted">|</span>
+          <span className="truncate max-w-[180px] text-ink">{user?.full_name || user?.email}</span>
         </div>
       </div>
     </header>

@@ -716,10 +716,10 @@ export const StaffWorkspacesView = ({ selectedWorkspaceId, initialSubTab = null,
                   <button
                     key={t.id}
                     onClick={() => handleSubTabChange(t.id)}
-                    className={`pb-3 px-3 border-b-2 font-mono text-xs whitespace-nowrap transition-all ${
+                    className={`pb-3 px-3 border-b-2 font-sans font-medium text-sm whitespace-nowrap transition-all duration-150 ${
                       subTab === t.id
-                        ? 'border-teal-400 text-teal-300 font-bold'
-                        : 'border-transparent text-slate-400 hover:text-slate-200'
+                        ? 'border-accent text-accent font-semibold'
+                        : 'border-transparent text-ink-secondary hover:text-ink'
                     }`}
                   >
                     {t.label}
