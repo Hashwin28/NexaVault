@@ -9,19 +9,19 @@ export const Alert = ({
 }) => {
   const styles = {
     error: {
-      bg: 'bg-rose-500/10 border-rose-500/30 text-rose-300',
+      bg: 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300',
       icon: AlertCircle,
-      iconColor: 'text-rose-400',
+      iconColor: 'text-rose-600 dark:text-rose-400',
     },
     success: {
-      bg: 'bg-teal-500/10 border-teal-500/30 text-teal-300',
+      bg: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-300',
       icon: CheckCircle2,
-      iconColor: 'text-teal-400',
+      iconColor: 'text-emerald-600 dark:text-emerald-400',
     },
     info: {
-      bg: 'bg-sky-500/10 border-sky-500/30 text-sky-300',
+      bg: 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300',
       icon: Info,
-      iconColor: 'text-sky-400',
+      iconColor: 'text-amber-600 dark:text-amber-400',
     },
   };
 

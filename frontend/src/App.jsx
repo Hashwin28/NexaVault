@@ -1,5 +1,6 @@
 import React, { Suspense, lazy } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
 
 const Login = lazy(() => import('./pages/Login/Login').then(m => ({ default: m.default || m.Login })));
 const StudentDashboard = lazy(() => import('./pages/Student/StudentDashboard').then(m => ({ default: m.default || m.StudentDashboard })));
@@ -8,9 +9,9 @@ const AdminDashboard = lazy(() => import('./pages/Admin/AdminDashboard').then(m 
 
 function FullPageLoading({ text = 'Authenticating NexaVault Session...' }) {
   return (
-    <div className="min-h-screen bg-[#080C0E] flex items-center justify-center text-slate-400 font-mono text-xs">
+    <div className="min-h-screen bg-canvas flex items-center justify-center text-ink-secondary font-mono text-xs">
       <div className="flex items-center gap-3">
-        <div className="w-4 h-4 border-2 border-teal-500 border-t-transparent rounded-full animate-spin"></div>
+        <div className="w-4 h-4 border-2 border-accent border-t-transparent rounded-full animate-spin"></div>
         <span>{text}</span>
       </div>
     </div>
@@ -74,9 +75,11 @@ function AppContent() {
  */
 export function App() {
   return (
-    <AuthProvider>
-      <AppContent />
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <AppContent />
+      </AuthProvider>
+    </ThemeProvider>
   );
 }
 
