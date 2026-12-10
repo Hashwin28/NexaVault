@@ -21,11 +21,16 @@ def hash_password(password: str) -> str:
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verifies a plain text password against the stored bcrypt hash."""
+    if not plain_password or not hashed_password:
+        return False
     pwd_bytes = plain_password.encode('utf-8')
     if len(pwd_bytes) > 72:
         pwd_bytes = pwd_bytes[:72]
     hash_bytes = hashed_password.encode('utf-8')
-    return bcrypt.checkpw(pwd_bytes, hash_bytes)
+    try:
+        return bcrypt.checkpw(pwd_bytes, hash_bytes)
+    except ValueError:
+        return False
 
 def create_access_token(
     subject: Union[str, int, dict], 
