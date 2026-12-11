@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     PROJECT_NAME: str = "NexaVault Platform"
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development").lower()
+    BUILDING_MODE: bool = os.getenv("BUILDING_MODE", "true").lower() in ("1", "true", "yes")
     
     # Environment-based JWT settings
     JWT_SECRET: str = os.getenv("JWT_SECRET", "nexavault_secret_key_production_grade_32_chars_min")

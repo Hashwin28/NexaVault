@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { authApi } from '../api/authApi';
+import { isBuildingMode } from '../config/appMode';
 
 /**
  * Authentication Context
@@ -13,13 +14,21 @@ const AuthContext = createContext(null);
  * Manages token persistence in localStorage and automatically verifies sessions on mount.
  */
 export const AuthProvider = ({ children }) => {
+  const buildingMode = isBuildingMode();
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(() => localStorage.getItem('nexavault_jwt_token'));
-  const [isLoading, setIsLoading] = useState(true);
+  const [token, setToken] = useState(() => (buildingMode ? null : localStorage.getItem('nexavault_jwt_token')));
+  const [isLoading, setIsLoading] = useState(() => !buildingMode);
   const [error, setError] = useState(null);
 
   // Validate stored JWT token on app mount
   useEffect(() => {
+    if (isBuildingMode()) {
+      setUser(null);
+      setToken(null);
+      setIsLoading(false);
+      return;
+    }
+
     const initializeAuth = async () => {
       const storedToken = localStorage.getItem('nexavault_jwt_token');
       if (storedToken) {
@@ -46,6 +55,12 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const login = async (email, password) => {
+    if (isBuildingMode()) {
+      const err = new Error('NexaVault is currently in Building Mode. Authentication is temporarily disabled.');
+      err.status = 503;
+      setError(err.message);
+      throw err;
+    }
     setError(null);
     try {
       const res = await authApi.login(email, password);
@@ -60,6 +75,12 @@ export const AuthProvider = ({ children }) => {
   };
 
   const register = async (email, password, fullName, role) => {
+    if (isBuildingMode()) {
+      const err = new Error('NexaVault is currently in Building Mode. Registration is temporarily disabled.');
+      err.status = 503;
+      setError(err.message);
+      throw err;
+    }
     setError(null);
     try {
       const res = await authApi.register(email, password, fullName, role);
@@ -86,9 +107,9 @@ export const AuthProvider = ({ children }) => {
   return (
     <AuthContext.Provider
       value={{
-        user,
-        token,
-        isAuthenticated: !!user,
+        user: buildingMode ? null : user,
+        token: buildingMode ? null : token,
+        isAuthenticated: !buildingMode && !!user,
         isLoading,
         error,
         setError,

@@ -3,6 +3,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.db.session import SessionLocal
+from app.core.config import settings
 from app.core.security import decode_access_token
 from app.models.user import User
 
@@ -22,6 +23,12 @@ def get_current_user(
     token: Optional[str] = Depends(oauth2_scheme)
 ) -> User:
     """Extracts and verifies current user from Bearer token."""
+    if settings.BUILDING_MODE:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="NexaVault is currently in Building Mode. Access is temporarily unavailable.",
+        )
+
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate authentication credentials",
@@ -61,7 +68,7 @@ def get_optional_current_user(
     token: Optional[str] = Depends(oauth2_scheme)
 ) -> Optional[User]:
     """Extracts user from Bearer token if present, returns None if not present or invalid."""
-    if not token:
+    if settings.BUILDING_MODE or not token:
         return None
     try:
         payload = decode_access_token(token)

@@ -1,7 +1,9 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { isBuildingMode } from './config/appMode';
 
+const BuildingPage = lazy(() => import('./pages/Building/BuildingPage').then(m => ({ default: m.default || m.BuildingPage })));
 const Login = lazy(() => import('./pages/Login/Login').then(m => ({ default: m.default || m.Login })));
 const StudentDashboard = lazy(() => import('./pages/Student/StudentDashboard').then(m => ({ default: m.default || m.StudentDashboard })));
 const StaffDashboard = lazy(() => import('./pages/Staff/StaffDashboard').then(m => ({ default: m.default || m.StaffDashboard })));
@@ -29,6 +31,34 @@ function FullPageLoading({ text = 'Authenticating NexaVault Session...' }) {
  */
 function AppContent() {
   const { isAuthenticated, isLoading, user } = useAuth();
+  const buildingMode = isBuildingMode();
+
+  // Redirect any protected hash/sub-route back to the Building Page when Building Mode is active
+  useEffect(() => {
+    if (!buildingMode || typeof window === 'undefined') return;
+
+    const normalizeRoute = () => {
+      if (window.location.hash || window.location.pathname !== '/') {
+        window.history.replaceState(null, '', '/');
+      }
+    };
+
+    normalizeRoute();
+    window.addEventListener('hashchange', normalizeRoute);
+    window.addEventListener('popstate', normalizeRoute);
+    return () => {
+      window.removeEventListener('hashchange', normalizeRoute);
+      window.removeEventListener('popstate', normalizeRoute);
+    };
+  }, [buildingMode]);
+
+  if (buildingMode) {
+    return (
+      <Suspense fallback={<FullPageLoading text="Loading NexaVault..." />}>
+        <BuildingPage />
+      </Suspense>
+    );
+  }
 
   // Show loading indicator while session/token verification is taking place
   if (isLoading) {

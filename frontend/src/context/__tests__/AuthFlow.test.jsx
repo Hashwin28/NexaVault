@@ -1,6 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { App } from '../../App';
 import { authApi } from '../../api/authApi';
 
@@ -30,9 +30,14 @@ vi.mock('../../pages/Admin/AdminDashboard', () => ({
 
 describe('NexaVault Authentication & Role Routing Flow', () => {
   beforeEach(() => {
+    vi.stubEnv('VITE_BUILDING_MODE', 'false');
     vi.clearAllMocks();
     localStorage.clear();
     window.location.hash = '';
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('displays error alert and preserves email when login fails with invalid credentials', async () => {

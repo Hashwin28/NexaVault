@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from sqlalchemy import text
 
@@ -40,8 +41,35 @@ class NoCacheMiddleware(BaseHTTPMiddleware):
                 response.headers["Expires"] = "0"
         return response
 
+class BuildingModeMiddleware(BaseHTTPMiddleware):
+    """
+    Centralized Building / Maintenance Mode gate.
+    When settings.BUILDING_MODE is enabled, blocks authentication and all
+    application/protected endpoints with 503 Service Unavailable while keeping
+    health probes and CORS preflight operational.
+    """
+
+    ALLOWED_PATHS = {"/", "/health", f"{settings.API_V1_STR}/health"}
+
+    async def dispatch(self, request: Request, call_next):
+        if (
+            settings.BUILDING_MODE
+            and request.method.upper() != "OPTIONS"
+            and request.url.path not in self.ALLOWED_PATHS
+        ):
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": "NexaVault is currently in Building Mode and undergoing scheduled development. Access is temporarily unavailable.",
+                    "building_mode": True,
+                },
+            )
+        return await call_next(request)
+
+
 app.add_middleware(NoCacheMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(BuildingModeMiddleware)
 
 # CORS middleware for Vite frontend
 app.add_middleware(
@@ -70,19 +98,19 @@ def health(wake_db: bool = False):
     """
     global _last_wake_timestamp
     if not wake_db:
-        return {"server": "online", "database": "skipped"}
+        return {"server": "online", "database": "skipped", "building_mode": settings.BUILDING_MODE}
 
     now = time.monotonic()
     if now - _last_wake_timestamp < 60:
-        return {"server": "online", "database": "recently_checked"}
+        return {"server": "online", "database": "recently_checked", "building_mode": settings.BUILDING_MODE}
 
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         _last_wake_timestamp = time.monotonic()
-        return {"server": "online", "database": "active"}
+        return {"server": "online", "database": "active", "building_mode": settings.BUILDING_MODE}
     except Exception as exc:
-        return {"server": "online", "database": "waking", "message": "Database compute is resuming"}
+        return {"server": "online", "database": "waking", "message": "Database compute is resuming", "building_mode": settings.BUILDING_MODE}
 
 from app.core.cache import cache
 
@@ -97,6 +125,7 @@ def get_cache_stats():
 def root():
     return {
         "name": settings.PROJECT_NAME,
-        "status": "online",
+        "status": "building" if settings.BUILDING_MODE else "online",
+        "building_mode": settings.BUILDING_MODE,
         "docs": f"{settings.API_V1_STR}/docs"
     }
