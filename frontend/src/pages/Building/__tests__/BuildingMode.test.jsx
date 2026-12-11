@@ -43,7 +43,13 @@ describe('Global Building Mode', () => {
   it('renders the Building Page by default and hides login/registration', async () => {
     render(<App />);
 
-    expect(await screen.findByRole('heading', { name: /We're Building Something Better\./i })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: /Something Significant\s*Is Taking Shape\./i })
+    ).toBeInTheDocument();
+    expect(screen.getByText(/CURRENTLY IN DEVELOPMENT/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/NexaVault is being engineered to bring teams, projects, collaboration, and academic workflows into one unified workspace\./i)
+    ).toBeInTheDocument();
     expect(screen.getByRole('status', { name: /Application status: Building/i })).toHaveTextContent('BUILDING');
     expect(screen.queryByLabelText(/University Email/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Sign In/i })).not.toBeInTheDocument();
@@ -63,7 +69,9 @@ describe('Global Building Mode', () => {
 
     render(<App />);
 
-    expect(await screen.findByRole('heading', { name: /We're Building Something Better\./i })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: /Something Significant\s*Is Taking Shape\./i })
+    ).toBeInTheDocument();
     await waitFor(() => {
       expect(window.location.pathname).toBe('/');
       expect(window.location.hash).toBe('');

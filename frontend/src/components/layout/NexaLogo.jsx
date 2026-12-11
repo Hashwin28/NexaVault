@@ -1,6 +1,6 @@
 import React from 'react';
 
-export const NexaLogo = ({ className = '', size = 'md' }) => {
+export const NexaLogo = ({ className = '', size = 'md', forceDark = false }) => {
   const iconSizes = {
     sm: 24,
     md: 32,
@@ -17,7 +17,8 @@ export const NexaLogo = ({ className = '', size = 'md' }) => {
           viewBox="0 0 40 40"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
-          className="text-teal-400"
+          className={forceDark ? undefined : 'text-teal-400'}
+          style={forceDark ? { color: '#2DD4BF' } : undefined}
         >
           {/* Subtle background glow circle */}
           <circle cx="20" cy="20" r="18" fill="rgba(20, 184, 166, 0.08)" stroke="rgba(20, 184, 166, 0.2)" strokeWidth="1" />
@@ -53,8 +54,17 @@ export const NexaLogo = ({ className = '', size = 'md' }) => {
 
       {/* Brand Wordmark */}
       <div className="flex flex-col">
-        <span className="font-bold tracking-wider text-vault-heading uppercase text-lg leading-none font-display">
-          NEXA<span className="text-teal-400">VAULT</span>
+        <span
+          className={`font-bold tracking-wider uppercase text-lg leading-none font-display ${forceDark ? '' : 'text-vault-heading'}`}
+          style={forceDark ? { color: '#F5F4F0' } : undefined}
+        >
+          NEXA
+          <span
+            className={forceDark ? undefined : 'text-teal-400'}
+            style={forceDark ? { color: '#2DD4BF' } : undefined}
+          >
+            VAULT
+          </span>
         </span>
       </div>
     </div>

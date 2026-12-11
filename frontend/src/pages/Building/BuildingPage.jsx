@@ -1,59 +1,123 @@
 import React from 'react';
 import { NexaLogo } from '../../components/layout/NexaLogo';
-import { HeroVaultGraphic } from '../../components/layout/HeroVaultGraphic';
+
+function BuildingBackdrop() {
+  return (
+    <div className="absolute inset-0 overflow-hidden pointer-events-none select-none" aria-hidden="true">
+      {/* Subtle architectural grid lines */}
+      <div
+        className="absolute inset-0"
+        style={{
+          backgroundSize: '48px 48px',
+          backgroundImage:
+            'linear-gradient(to right, rgba(255, 255, 255, 0.024) 1px, transparent 1px), linear-gradient(to bottom, rgba(255, 255, 255, 0.024) 1px, transparent 1px)',
+        }}
+      />
+
+      {/* Minimal oversized circular geometric outlines and restrained axis lines */}
+      <svg className="absolute inset-0 w-full h-full" xmlns="http://www.w3.org/2000/svg">
+        <circle
+          cx="0%"
+          cy="0%"
+          r="14%"
+          fill="none"
+          stroke="rgba(45, 212, 191, 0.22)"
+          strokeWidth="1"
+        />
+        <circle
+          cx="82%"
+          cy="94%"
+          r="34%"
+          fill="none"
+          stroke="rgba(45, 212, 191, 0.12)"
+          strokeWidth="1"
+        />
+        <line x1="74%" y1="0" x2="74%" y2="100%" stroke="rgba(255, 255, 255, 0.03)" strokeWidth="1" />
+        <line x1="0" y1="18%" x2="100%" y2="18%" stroke="rgba(255, 255, 255, 0.025)" strokeWidth="1" />
+      </svg>
+    </div>
+  );
+}
 
 export const BuildingPage = () => {
   return (
-    <div className="min-h-screen w-full bg-[#080C0E] text-[#ECF1F4] flex flex-col justify-between relative overflow-hidden font-sans">
-      <HeroVaultGraphic />
+    <div
+      className="min-h-screen w-full flex flex-col relative overflow-hidden font-sans"
+      style={{
+        backgroundColor: '#070B0D',
+        color: '#F3F4F6',
+      }}
+    >
+      <BuildingBackdrop />
 
-      <div className="relative z-10 w-full max-w-5xl mx-auto px-6 lg:px-8 py-8 flex-1 flex flex-col justify-between">
-        {/* Top Header */}
-        <header className="flex items-center justify-between w-full pb-5 border-b border-[#1B262E]">
-          <NexaLogo size="md" />
+      {/* Header */}
+      <header className="relative z-10 w-full border-b border-white/[0.08]">
+        <div className="w-full max-w-7xl mx-auto px-5 sm:px-10 py-4 sm:py-5 flex items-center justify-between sm:grid sm:grid-cols-[1fr_auto_1fr] gap-4">
+          <div className="hidden sm:block" aria-hidden="true" />
+
+          <div className="sm:justify-self-center">
+            <NexaLogo size="md" forceDark />
+          </div>
+
           <div
             role="status"
             aria-label="Application status: Building"
-            className="inline-flex items-center gap-2 px-2.5 py-1 rounded bg-[#11181C] border border-[#1B262E] text-xs font-mono text-amber-400 tracking-wider"
+            className="sm:justify-self-end inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[11px] font-mono uppercase tracking-[0.18em] shrink-0"
+            style={{
+              backgroundColor: '#0B1417',
+              borderColor: 'rgba(45, 212, 191, 0.35)',
+              color: '#CBD5E1',
+            }}
           >
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+            <span
+              className="w-2 h-2 rounded-full"
+              style={{ backgroundColor: '#2DD4BF' }}
+              aria-hidden="true"
+            />
             <span>BUILDING</span>
           </div>
-        </header>
+        </div>
+      </header>
 
-        {/* Centered Editorial Notice */}
-        <main className="my-auto py-16 sm:py-20">
-          <div className="max-w-2xl bg-[#11181C] border border-[#1B262E] rounded-lg p-8 sm:p-10 space-y-5">
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded bg-[#0B0F12] border border-[#1B262E] text-[11px] font-mono text-teal-400 uppercase tracking-wider">
-              Maintenance &amp; Development
-            </div>
-
-            <h1 className="font-display text-4xl sm:text-5xl font-normal tracking-tight text-white leading-[1.08]">
-              We&apos;re Building Something Better.
-            </h1>
-
-            <p className="text-sm sm:text-base text-slate-400 leading-relaxed max-w-xl">
-              NexaVault is currently under active development. Sign-in, registration, and workspace portals are temporarily offline and will be available soon.
-            </p>
-
-            <div className="pt-4 border-t border-[#1B262E] flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono text-slate-500">
-              <span>Access Temporarily Paused</span>
-              <span aria-hidden="true">•</span>
-              <span>Existing Data Preserved</span>
-            </div>
+      {/* Main Centered Hero */}
+      <main className="relative z-10 flex-1 flex items-center justify-center px-6 py-16 sm:py-24">
+        <div className="max-w-3xl mx-auto text-center">
+          <div className="flex items-center justify-center gap-3 sm:gap-4 mb-7 sm:mb-8">
+            <span
+              className="h-px w-7 sm:w-11"
+              style={{ backgroundColor: 'rgba(45, 212, 191, 0.45)' }}
+              aria-hidden="true"
+            />
+            <span
+              className="text-[11px] sm:text-xs font-mono uppercase tracking-[0.26em]"
+              style={{ color: '#94A3B8' }}
+            >
+              CURRENTLY IN DEVELOPMENT
+            </span>
+            <span
+              className="h-px w-7 sm:w-11"
+              style={{ backgroundColor: 'rgba(45, 212, 191, 0.45)' }}
+              aria-hidden="true"
+            />
           </div>
-        </main>
 
-        {/* Footer */}
-        <footer className="py-4 text-xs font-mono text-slate-600 flex flex-col sm:flex-row justify-between items-center border-t border-[#1B262E] gap-2">
-          <p>© 2026 NexaVault Academic Platform.</p>
-          <div className="flex items-center gap-4 text-slate-500">
-            <span>Status: Building</span>
-            <span>•</span>
-            <span>Institutional Access</span>
-          </div>
-        </footer>
-      </div>
+          <h1
+            className="font-display font-normal text-[40px] sm:text-[62px] lg:text-[72px] leading-[1.06] tracking-[-0.02em]"
+            style={{ color: '#F3F4F6' }}
+          >
+            Something Significant
+            <br />
+            Is Taking <span style={{ color: '#2DD4BF' }}>Shape.</span>
+          </h1>
+
+          <p
+            className="mt-6 sm:mt-8 text-sm sm:text-[16px] leading-[1.7] max-w-xl mx-auto font-sans"
+            style={{ color: '#94A3B8' }}
+          >
+            NexaVault is being engineered to bring teams, projects, collaboration, and academic workflows into one unified workspace. We&apos;re working behind the scenes to get everything ready.
+          </p>
+        </div>
+      </main>
     </div>
   );
 };
