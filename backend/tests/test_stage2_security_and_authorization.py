@@ -594,3 +594,58 @@ def test_unenrolled_group_blocked_from_draft_thread_github_and_revoked_notice_im
     )
     assert access_log is not None
     assert access_log.category == "ACCESS"
+
+
+
+def test_trusted_proxy_rightmost_hop_prevents_xff_spoofing_and_separates_buckets(client, db, monkeypatch):
+    _create_user(db, "proxy_user@nexavault.edu", role="student")
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_HOPS", 1)
+    monkeypatch.setattr(limiter, "enabled", True)
+    limiter._storage.reset()
+
+    # 1. Attacker attempts to spoof leftmost X-Forwarded-For on every request,
+    # while Render's proxy appends attacker's real IP (198.51.100.10) on the right.
+    for idx in range(10):
+        res = client.post(
+            "/api/v1/auth/login",
+            json={"email": "proxy_user@nexavault.edu", "password": "WrongPassword!"},
+            headers={"X-Forwarded-For": f"10.0.0.{idx + 1}, 198.51.100.10"},
+        )
+        assert res.status_code == 401
+
+    # 11th request from 198.51.100.10 with a new spoofed leftmost IP MUST still hit 429
+    blocked = client.post(
+        "/api/v1/auth/login",
+        json={"email": "proxy_user@nexavault.edu", "password": "WrongPassword!"},
+        headers={"X-Forwarded-For": "203.0.113.99, 198.51.100.10"},
+    )
+    assert blocked.status_code == 429
+
+    # 2. A distinct legitimate client IP (198.51.100.20) has its own rate-limit bucket
+    other_client = client.post(
+        "/api/v1/auth/login",
+        json={"email": "proxy_user@nexavault.edu", "password": "StrongPass123!"},
+        headers={"X-Forwarded-For": "198.51.100.20"},
+    )
+    assert other_client.status_code == 200
+
+    # 3. Multi-hop topology (e.g., Vercel Edge + Render proxy -> TRUSTED_PROXY_HOPS=2):
+    # Rightmost hop is proxy (172.16.0.5), 2nd-from-right is real client (198.51.100.30)
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_HOPS", 2)
+    limiter._storage.reset()
+    for idx in range(10):
+        res = client.post(
+            "/api/v1/auth/login",
+            json={"email": "proxy_user@nexavault.edu", "password": "WrongPassword!"},
+            headers={"X-Forwarded-For": f"1.1.1.{idx + 1}, 198.51.100.30, 172.16.0.5"},
+        )
+        assert res.status_code == 401
+
+    blocked_multihop = client.post(
+        "/api/v1/auth/login",
+        json={"email": "proxy_user@nexavault.edu", "password": "WrongPassword!"},
+        headers={"X-Forwarded-For": "8.8.8.8, 198.51.100.30, 172.16.0.6"},
+    )
+    assert blocked_multihop.status_code == 429
