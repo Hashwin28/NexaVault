@@ -69,7 +69,11 @@ def build_project_response(project: Project, db: Session) -> ProjectResponse:
     memberships = (
         db.query(GroupMembership)
         .options(joinedload(GroupMembership.user))
-        .filter(GroupMembership.group_id == project.group_id)
+        .filter(
+            GroupMembership.group_id == project.group_id,
+            GroupMembership.workspace_id == project.workspace_id,
+            GroupMembership.status == "ACTIVE",
+        )
         .order_by(GroupMembership.joined_at.asc())
         .all()
     )
@@ -230,7 +234,7 @@ def list_staff_projects_oversight(
                     email=m.user.email,
                 )
                 for m in group.memberships
-                if m.user
+                if m.user and m.status == "ACTIVE"
             ]
 
         prog_pct = calculate_project_progress(db, proj.id)

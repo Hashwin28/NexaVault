@@ -85,8 +85,11 @@ def test_env(db_session: Session):
     staff_link = WorkspaceStaff(workspace_id=ws.id, user_id=staff.id, role="lead_evaluator")
     db_session.add(staff_link)
 
+    from app.models.workspace import WorkspaceMembership
+
     # 5. Group
     grp = Group(
+        workspace_id=ws.id,
         name=f"Test Group {uid}",
         code=f"TG-{uid}",
         created_by=student1.id,
@@ -95,11 +98,17 @@ def test_env(db_session: Session):
     db_session.add(grp)
     db_session.flush()
 
+    db_session.add_all([
+        WorkspaceMembership(workspace_id=ws.id, user_id=student1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=student2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db_session.flush()
+
     wg = WorkspaceGroup(workspace_id=ws.id, group_id=grp.id, enrolled_by=student1.id)
     db_session.add(wg)
 
-    m1 = GroupMembership(group_id=grp.id, user_id=student1.id)
-    m2 = GroupMembership(group_id=grp.id, user_id=student2.id)
+    m1 = GroupMembership(workspace_id=ws.id, group_id=grp.id, user_id=student1.id, status="ACTIVE")
+    m2 = GroupMembership(workspace_id=ws.id, group_id=grp.id, user_id=student2.id, status="ACTIVE")
     db_session.add_all([m1, m2])
 
     # 6. Project

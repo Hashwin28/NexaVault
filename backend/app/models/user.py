@@ -29,8 +29,17 @@ class User(Base):
     token_version = Column(Integer, default=0, server_default="0", nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
-    # Relationship to membership
-    membership = relationship("GroupMembership", back_populates="user", uselist=False, cascade="all, delete-orphan")
+    # Relationships
+    workspace_memberships = relationship("WorkspaceMembership", back_populates="user", cascade="all, delete-orphan")
+    group_memberships = relationship("GroupMembership", back_populates="user", cascade="all, delete-orphan")
+
+    @property
+    def membership(self):
+        """Backward-compatible helper returning the first ACTIVE GroupMembership if present."""
+        for m in self.group_memberships:
+            if getattr(m, "status", "ACTIVE") == "ACTIVE":
+                return m
+        return None
 
     def __repr__(self):
         return f"<User id={self.id} email={self.email} role={self.role}>"

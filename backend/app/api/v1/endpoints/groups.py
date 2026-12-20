@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import random
 import string
 from typing import List, Optional, Tuple
@@ -6,7 +7,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.api.deps import get_db, get_current_user, get_current_student, get_current_staff
 from app.models.user import User
 from app.models.group import Group, GroupMembership, GroupAnnouncement
-from app.models.workspace import Workspace, WorkspaceGroup, WorkspaceStaff
+from app.models.workspace import Workspace, WorkspaceGroup, WorkspaceMembership, WorkspaceStaff
 from app.models.project import Project
 from app.models.review import ReviewRound, Submission, SubmissionVersion, Review, ResultEntry
 from app.services.project_service import calculate_project_progress
@@ -24,7 +25,13 @@ from app.schemas.group import (
 )
 from app.core.config import settings
 from app.core.rate_limit import get_real_client_ip, limiter
-from app.core.permissions import get_user_active_group, is_user_group_member, is_workspace_staff
+from app.core.permissions import (
+    get_user_active_group,
+    get_user_active_groups,
+    get_user_workspace_group,
+    is_user_group_member,
+    is_workspace_staff,
+)
 from app.services.audit_service import log_audit
 from app.core.cache import (
     cache,
@@ -37,12 +44,17 @@ from app.core.cache import (
 
 router = APIRouter()
 
-def generate_unique_alphanumeric_code(db: Session, length: int = 7) -> str:
-    """Generates a random unique alphanumeric group code without hyphens."""
+def generate_unique_alphanumeric_code(
+    db: Session, workspace_id: Optional[str] = None, length: int = 7
+) -> str:
+    """Generates a random unique alphanumeric group code scoped to a workspace."""
     chars = string.ascii_uppercase + string.digits
     for _ in range(50):
         candidate = "".join(random.choices(chars, k=length))
-        existing = db.query(Group).filter(Group.code == candidate).first()
+        q = db.query(Group).filter(Group.code == candidate)
+        if workspace_id:
+            q = q.filter(Group.workspace_id == workspace_id)
+        existing = q.first()
         if not existing:
             return candidate
     raise HTTPException(
@@ -51,10 +63,14 @@ def generate_unique_alphanumeric_code(db: Session, length: int = 7) -> str:
     )
 
 def build_group_response(group: Group, db: Session) -> GroupResponse:
-    """Builds a leaderless GroupResponse with all active members."""
+    """Builds a leaderless GroupResponse with all ACTIVE members in the group's workspace."""
     memberships = (
         db.query(GroupMembership)
-        .filter(GroupMembership.group_id == group.id)
+        .filter(
+            GroupMembership.group_id == group.id,
+            GroupMembership.workspace_id == group.workspace_id,
+            GroupMembership.status == "ACTIVE",
+        )
         .order_by(GroupMembership.joined_at.asc())
         .all()
     )
@@ -67,9 +83,12 @@ def build_group_response(group: Group, db: Session) -> GroupResponse:
         )
         for m in memberships if m.user
     ]
+    ws = db.query(Workspace).filter(Workspace.id == group.workspace_id).first()
 
     return GroupResponse(
         id=group.id,
+        workspace_id=group.workspace_id,
+        workspace_name=ws.name if ws else None,
         name=group.name,
         code=group.code,
         created_at=group.created_at,
@@ -86,32 +105,79 @@ def create_group(
     current_student: User = Depends(get_current_student)
 ):
     """
-    Creates a new Group.
+    Creates a new Group scoped strictly to `group_in.workspace_id`.
     - Creator becomes the first equal member (no leader).
-    - A student can belong to only ONE group at a time.
-    - Enforces alphanumeric group codes.
+    - A student can belong to at most ONE active group per workspace.
+    - Students can belong to different groups across different workspaces.
     """
-    # Check if student already belongs to an active group
-    existing_group = get_user_active_group(db, current_student.id)
+    ws_id = group_in.workspace_id.strip()
+    workspace = db.query(Workspace).filter(Workspace.id == ws_id).first()
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{ws_id}' not found."
+        )
+    if workspace.is_archived or not workspace.is_open:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This workspace is closed or archived and cannot accept new groups."
+        )
+
+    # Check existing workspace membership lifecycle
+    wm = (
+        db.query(WorkspaceMembership)
+        .filter(
+            WorkspaceMembership.workspace_id == ws_id,
+            WorkspaceMembership.user_id == current_student.id,
+        )
+        .first()
+    )
+    if wm:
+        if wm.status in ("SUSPENDED", "REMOVED"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your membership in this workspace has been suspended or removed."
+            )
+        if wm.status in ("INVITED", "LEFT"):
+            wm.status = "ACTIVE"
+            wm.revoked_at = None
+            db.flush()
+    else:
+        wm = WorkspaceMembership(
+            workspace_id=ws_id,
+            user_id=current_student.id,
+            role="STUDENT",
+            status="ACTIVE",
+        )
+        db.add(wm)
+        db.flush()
+
+    # Check if student already belongs to an active group in THIS workspace
+    existing_group = get_user_workspace_group(db, current_student.id, ws_id)
     if existing_group:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"You are already a member of active group '{existing_group.name}'. You must leave your current group before creating a new one."
+            detail=f"You are already a member of active group '{existing_group.name}' in this workspace. You must leave it before creating a new one."
         )
 
-    # Validate or generate unique code
+    # Validate or generate unique code within this workspace
     if group_in.code and group_in.code.strip():
         code = group_in.code.strip().upper()
-        existing_code = db.query(Group).filter(Group.code == code).first()
+        existing_code = (
+            db.query(Group)
+            .filter(Group.workspace_id == ws_id, Group.code == code)
+            .first()
+        )
         if existing_code:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Group code '{code}' is already in use. Please select a different code."
+                detail=f"Group code '{code}' is already in use in this workspace. Please select a different code."
             )
     else:
-        code = generate_unique_alphanumeric_code(db)
+        code = generate_unique_alphanumeric_code(db, workspace_id=ws_id)
 
     new_group = Group(
+        workspace_id=ws_id,
         name=group_in.name.strip(),
         code=code,
         created_by=current_student.id,
@@ -120,44 +186,59 @@ def create_group(
     db.add(new_group)
     db.flush()
 
-    # Add creator as first equal member
+    # Register workspace-group ownership link
+    wg = (
+        db.query(WorkspaceGroup)
+        .filter(WorkspaceGroup.workspace_id == ws_id, WorkspaceGroup.group_id == new_group.id)
+        .first()
+    )
+    if not wg:
+        db.add(WorkspaceGroup(workspace_id=ws_id, group_id=new_group.id, enrolled_by=current_student.id))
+        db.flush()
+
+    # Add creator as first equal active member in this workspace
     membership = GroupMembership(
+        workspace_id=ws_id,
         group_id=new_group.id,
-        user_id=current_student.id
+        user_id=current_student.id,
+        status="ACTIVE",
     )
     db.add(membership)
     db.flush()
 
-    client_ip = request.client.host if request.client else None
+    client_ip = get_real_client_ip(request)
     log_audit(
         db=db,
         actor_id=current_student.id,
         action_type="GROUP_CREATED",
         entity_type="GROUP",
         entity_id=new_group.id,
-        new_value={"name": new_group.name, "code": new_group.code},
+        workspace_id=ws_id,
+        new_value={"name": new_group.name, "code": new_group.code, "workspace_id": ws_id},
         ip_address=client_ip
     )
 
     db.commit()
     db.refresh(new_group)
     invalidate_user(current_student.id)
+    invalidate_workspace(ws_id)
     cache.invalidate_prefix("ws:list:")
 
     return build_group_response(new_group, db)
 
 @router.get("/me", response_model=GroupResponse)
 def get_my_current_group(
+    workspace_id: Optional[str] = Query(None, description="Optional workspace filter"),
     db: Session = Depends(get_db),
     current_student: User = Depends(get_current_student)
 ):
-    """Returns the single active group the student belongs to."""
-    c_key = key_group_me(current_student.id)
+    """Returns the student's active group (for `workspace_id` when supplied, or most recent active group)."""
+    c_key = key_group_me(current_student.id, workspace_id)
     cached = cache.get(c_key)
     if cached is not None:
         return GroupResponse(**cached)
 
-    group = get_user_active_group(db, current_student.id)
+    group = get_user_active_group(db, current_student.id, workspace_id=workspace_id)
     if not group:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -166,6 +247,15 @@ def get_my_current_group(
     res = build_group_response(group, db)
     cache.set(c_key, res.model_dump(), ttl=180, tags=[f"user:{current_student.id}", f"group:{group.id}"])
     return res
+
+@router.get("/my-workspaces", response_model=List[GroupResponse])
+def get_my_workspace_groups(
+    db: Session = Depends(get_db),
+    current_student: User = Depends(get_current_student),
+):
+    """Returns all active groups the student belongs to across their active workspaces."""
+    groups = get_user_active_groups(db, current_student.id)
+    return [build_group_response(g, db) for g in groups]
 
 @router.get("/{group_id}", response_model=GroupResponse)
 def get_group_details(
@@ -208,35 +298,85 @@ def join_group(
     current_student: User = Depends(get_current_student)
 ):
     """
-    Join an active group using its unique alphanumeric code.
+    Join an active group using its unique alphanumeric code (optionally scoped by workspace_id).
     - Immediate join, no approval required.
-    - Strictly blocks joining multiple groups.
-    - Strictly blocks joining if group already has 5 members.
+    - A student can belong to at most ONE active group per workspace.
+    - Strictly blocks joining if group already has 5 active members.
     """
-    # Check single group constraint
-    active_group = get_user_active_group(db, current_student.id)
-    if active_group:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"You are already a member of '{active_group.name}'. You must leave it before joining another group."
-        )
-
     code = join_in.code.strip().upper()
-    # PostgreSQL row-level locking via with_for_update() to eliminate member capacity race conditions
-    group = (
-        db.query(Group)
-        .filter(Group.code == code, Group.is_deleted == False)
-        .with_for_update()
-        .first()
-    )
+    query = db.query(Group).filter(Group.code == code, Group.is_deleted == False)
+    if join_in.workspace_id and join_in.workspace_id.strip():
+        query = query.filter(Group.workspace_id == join_in.workspace_id.strip())
+        group = query.with_for_update().first()
+    else:
+        candidates = query.with_for_update().all()
+        if len(candidates) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Multiple workspaces contain a group with this code. Please select the target workspace first."
+            )
+        group = candidates[0] if candidates else None
+
     if not group:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Invalid Group Code. No active group found matching this code."
         )
 
-    # Check maximum member limit while holding row lock
-    member_count = db.query(GroupMembership).filter(GroupMembership.group_id == group.id).count()
+    ws = db.query(Workspace).filter(Workspace.id == group.workspace_id).first()
+    if ws and ws.is_archived:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This workspace is archived and cannot accept group joins."
+        )
+
+    # Ensure active WorkspaceMembership for this group's workspace
+    wm = (
+        db.query(WorkspaceMembership)
+        .filter(
+            WorkspaceMembership.workspace_id == group.workspace_id,
+            WorkspaceMembership.user_id == current_student.id,
+        )
+        .first()
+    )
+    if wm:
+        if wm.status in ("SUSPENDED", "REMOVED"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your membership in this workspace has been suspended or removed."
+            )
+        if wm.status in ("INVITED", "LEFT"):
+            wm.status = "ACTIVE"
+            wm.revoked_at = None
+            db.flush()
+    else:
+        wm = WorkspaceMembership(
+            workspace_id=group.workspace_id,
+            user_id=current_student.id,
+            role="STUDENT",
+            status="ACTIVE",
+        )
+        db.add(wm)
+        db.flush()
+
+    # Check per-workspace single active group constraint
+    active_group = get_user_workspace_group(db, current_student.id, group.workspace_id)
+    if active_group:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"You are already a member of '{active_group.name}' in this workspace. You must leave it before joining another group."
+        )
+
+    # Check maximum active member limit while holding row lock
+    member_count = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.workspace_id == group.workspace_id,
+            GroupMembership.group_id == group.id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .count()
+    )
     if member_count >= 5:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -244,20 +384,23 @@ def join_group(
         )
 
     membership = GroupMembership(
+        workspace_id=group.workspace_id,
         group_id=group.id,
-        user_id=current_student.id
+        user_id=current_student.id,
+        status="ACTIVE",
     )
     db.add(membership)
     db.flush()
 
-    client_ip = request.client.host if request.client else None
+    client_ip = get_real_client_ip(request)
     log_audit(
         db=db,
         actor_id=current_student.id,
         action_type="MEMBER_JOINED",
         entity_type="GROUP",
         entity_id=group.id,
-        new_value={"user_id": current_student.id, "email": current_student.email},
+        workspace_id=group.workspace_id,
+        new_value={"user_id": current_student.id, "email": current_student.email, "workspace_id": group.workspace_id},
         ip_address=client_ip
     )
 
@@ -265,6 +408,7 @@ def join_group(
     db.refresh(group)
     invalidate_group(group.id)
     invalidate_user(current_student.id)
+    invalidate_workspace(group.workspace_id)
     cache.invalidate_prefix("ws:list:")
 
     return build_group_response(group, db)
@@ -294,25 +438,34 @@ def change_group_code(
     old_code = group.code
     if code_in.code and code_in.code.strip():
         new_code = code_in.code.strip().upper()
-        existing = db.query(Group).filter(Group.code == new_code, Group.id != group.id).first()
+        existing = (
+            db.query(Group)
+            .filter(
+                Group.workspace_id == group.workspace_id,
+                Group.code == new_code,
+                Group.id != group.id,
+            )
+            .first()
+        )
         if existing:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Group code '{new_code}' is already in use by another group."
+                detail=f"Group code '{new_code}' is already in use by another group in this workspace."
             )
     else:
-        new_code = generate_unique_alphanumeric_code(db)
+        new_code = generate_unique_alphanumeric_code(db, workspace_id=group.workspace_id)
 
     group.code = new_code
     db.flush()
 
-    client_ip = request.client.host if request.client else None
+    client_ip = get_real_client_ip(request)
     log_audit(
         db=db,
         actor_id=current_student.id,
         action_type="GROUP_CODE_CHANGED",
         entity_type="GROUP",
         entity_id=group.id,
+        workspace_id=group.workspace_id,
         old_value={"code": old_code},
         new_value={"code": new_code},
         ip_address=client_ip
@@ -321,6 +474,7 @@ def change_group_code(
     db.commit()
     db.refresh(group)
     invalidate_group(group.id)
+    invalidate_user(current_student.id)
 
     return build_group_response(group, db)
 
@@ -333,12 +487,16 @@ def leave_group(
 ):
     """
     Voluntarily leave a group.
-    - Any member can leave.
-    - If the last member leaves, the group is dissolved/deleted.
+    - Retains membership record with status='INACTIVE' and left_at timestamp for auditability.
+    - If the last active member leaves, the group is soft-deleted (is_deleted=True).
     """
     membership = (
         db.query(GroupMembership)
-        .filter(GroupMembership.group_id == group_id, GroupMembership.user_id == current_student.id)
+        .filter(
+            GroupMembership.group_id == group_id,
+            GroupMembership.user_id == current_student.id,
+            GroupMembership.status == "ACTIVE",
+        )
         .first()
     )
     if not membership:
@@ -349,13 +507,22 @@ def leave_group(
 
     group = db.query(Group).filter(Group.id == group_id).first()
     group_name = group.name if group else f"Group #{group_id}"
+    ws_id = group.workspace_id if group else membership.workspace_id
 
-    db.delete(membership)
+    membership.status = "INACTIVE"
+    membership.left_at = datetime.now(timezone.utc)
     db.flush()
 
-    # Check remaining members
-    remaining_count = db.query(GroupMembership).filter(GroupMembership.group_id == group_id).count()
-    client_ip = request.client.host if request.client else None
+    # Check remaining active members
+    remaining_count = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.group_id == group_id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .count()
+    )
+    client_ip = get_real_client_ip(request)
 
     if remaining_count == 0:
         if group:
@@ -366,6 +533,7 @@ def leave_group(
             action_type="GROUP_DISSOLVED",
             entity_type="GROUP",
             entity_id=group_id,
+            workspace_id=ws_id,
             new_value={"reason": "Last member left group"},
             ip_address=client_ip
         )
@@ -377,6 +545,7 @@ def leave_group(
             action_type="MEMBER_LEFT",
             entity_type="GROUP",
             entity_id=group_id,
+            workspace_id=ws_id,
             new_value={"user_id": current_student.id, "remaining_members": remaining_count},
             ip_address=client_ip
         )
@@ -397,9 +566,9 @@ def enroll_group_in_workspace(
     current_student: User = Depends(get_current_student)
 ):
     """
-    Enroll the group into a workspace.
+    Confirms/activates group enrollment into its owning workspace.
+    - Groups are workspace-scoped; enrolling a group into a different workspace is rejected.
     - Requires group to have at least 2 active members.
-    - Any current member can perform the enrollment.
     - Workspace must be open and not archived.
     """
     if not is_user_group_member(db, current_student.id, group_id):
@@ -412,14 +581,28 @@ def enroll_group_in_workspace(
     if not group:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Group not found.")
 
-    member_count = db.query(GroupMembership).filter(GroupMembership.group_id == group.id).count()
+    ws_id = enroll_in.workspace_id.strip()
+    if group.workspace_id != ws_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Group '{group.name}' belongs to workspace '{group.workspace_id}' and cannot be enrolled in '{ws_id}'."
+        )
+
+    member_count = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.workspace_id == group.workspace_id,
+            GroupMembership.group_id == group.id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .count()
+    )
     if member_count < 2:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="A group must have at least 2 members before it can enroll in a workspace."
         )
 
-    ws_id = enroll_in.workspace_id.strip()
     workspace = db.query(Workspace).filter(Workspace.id == ws_id).first()
     if not workspace:
         raise HTTPException(
@@ -439,6 +622,26 @@ def enroll_group_in_workspace(
             detail="Enrollment for this workspace is currently closed."
         )
 
+    # Ensure all active group members have ACTIVE workspace memberships
+    active_member_ids = [
+        row[0]
+        for row in db.query(GroupMembership.user_id)
+        .filter(
+            GroupMembership.workspace_id == workspace.id,
+            GroupMembership.group_id == group.id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .all()
+    ]
+    for uid in active_member_ids:
+        wm = (
+            db.query(WorkspaceMembership)
+            .filter(WorkspaceMembership.workspace_id == workspace.id, WorkspaceMembership.user_id == uid)
+            .first()
+        )
+        if not wm:
+            db.add(WorkspaceMembership(workspace_id=workspace.id, user_id=uid, role="STUDENT", status="ACTIVE"))
+
     # Check existing enrollment
     existing_enrollment = (
         db.query(WorkspaceGroup)
@@ -446,9 +649,10 @@ def enroll_group_in_workspace(
         .first()
     )
     if existing_enrollment:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Group '{group.name}' is already enrolled in workspace '{workspace.name}'."
+        db.commit()
+        return GroupMessageResponse(
+            message=f"Group '{group.name}' is active in workspace '{workspace.name}' ({workspace.id}).",
+            group=build_group_response(group, db)
         )
 
     enrollment = WorkspaceGroup(
@@ -459,7 +663,7 @@ def enroll_group_in_workspace(
     db.add(enrollment)
     db.flush()
 
-    client_ip = request.client.host if request.client else None
+    client_ip = get_real_client_ip(request)
     log_audit(
         db=db,
         actor_id=current_student.id,
@@ -563,7 +767,7 @@ def list_staff_groups_oversight(
                 "joined_at": m.joined_at,
             }
             for m in group.memberships
-            if m.user
+            if m.user and m.status == "ACTIVE"
         ]
 
         proj = project_by_ws_group.get((ws.id, group.id))
@@ -718,7 +922,7 @@ def get_staff_group_oversight_detail(
             "joined_at": m.joined_at,
         }
         for m in group.memberships
-        if m.user
+        if m.user and m.status == "ACTIVE"
     ]
 
     submissions_data = []
@@ -831,6 +1035,8 @@ def _require_group_channel_access(db: Session, current_user: User, group_id: int
         return group, True
 
     if role_lower in ("staff", "teacher"):
+        if group.workspace_id and is_workspace_staff(db, current_user.id, group.workspace_id):
+            return group, True
         enrolled_ws_ids = [
             row[0]
             for row in db.query(WorkspaceGroup.workspace_id)
@@ -844,7 +1050,7 @@ def _require_group_channel_access(db: Session, current_user: User, group_id: int
             detail="You do not have faculty access to this group.",
         )
 
-    if is_user_group_member(db, current_user.id, group_id):
+    if is_user_group_member(db, current_user.id, group_id, workspace_id=group.workspace_id):
         return group, False
 
     raise HTTPException(

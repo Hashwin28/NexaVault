@@ -135,7 +135,7 @@ def test_student_domain_comprehensive():
     # =========================================================================
     res = client.post(
         "/api/v1/groups/",
-        json={"name": "Alpha Storage Squad", "code": alpha_code},
+        json={"workspace_id": ws_id, "name": "Alpha Storage Squad", "code": alpha_code},
         headers=auth_header(s1_token)
     )
     assert res.status_code == 201, res.text
@@ -155,7 +155,7 @@ def test_student_domain_comprehensive():
     # Non-alphanumeric code rejection
     res = client.post(
         "/api/v1/groups/",
-        json={"name": "Bad Code Group", "code": "BAD-CODE-123!"},
+        json={"workspace_id": ws_id, "name": "Bad Code Group", "code": "BAD-CODE-123!"},
         headers=auth_header(students[2])
     )
     assert res.status_code == 422 or res.status_code == 400
@@ -187,7 +187,7 @@ def test_student_domain_comprehensive():
     # Student 2 tries to create another group -> 400
     res = client.post(
         "/api/v1/groups/",
-        json={"name": "Student 2 Solo Group", "code": "SOLO2026"},
+        json={"workspace_id": ws_id, "name": "Student 2 Solo Group", "code": "SOLO2026"},
         headers=auth_header(students[2])
     )
     assert res.status_code == 400
@@ -228,7 +228,7 @@ def test_student_domain_comprehensive():
     # Student 6 creates a 1-member solo group
     res = client.post(
         "/api/v1/groups/",
-        json={"name": "Solo Beta Group", "code": beta_code},
+        json={"workspace_id": ws_id, "name": "Solo Beta Group", "code": beta_code},
         headers=auth_header(students[6])
     )
     assert res.status_code == 201

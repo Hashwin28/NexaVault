@@ -1,17 +1,19 @@
 import { apiRequest } from './client';
 
 export const groupApi = {
-  getMyGroup: () => apiRequest('/groups/me'),
+  getMyGroup: (workspaceId = null) =>
+    apiRequest(`/groups/me${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''}`),
+  getMyGroups: () => apiRequest('/groups/my-workspaces'),
   getGroup: (id) => apiRequest(`/groups/${id}`),
-  createGroup: (name, code = null) =>
+  createGroup: (name, code = null, workspaceId = null) =>
     apiRequest('/groups/', {
       method: 'POST',
-      body: { name, ...(code ? { code } : {}) },
+      body: { name, ...(code ? { code } : {}), ...(workspaceId ? { workspace_id: workspaceId } : {}) },
     }),
-  joinGroup: (code) =>
+  joinGroup: (code, workspaceId = null) =>
     apiRequest('/groups/join', {
       method: 'POST',
-      body: { code },
+      body: { code, ...(workspaceId ? { workspace_id: workspaceId } : {}) },
     }),
   changeCode: (id, code = null) =>
     apiRequest(`/groups/${id}/code`, {

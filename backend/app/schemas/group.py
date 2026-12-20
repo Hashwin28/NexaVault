@@ -22,6 +22,7 @@ class GroupMemberResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 class GroupCreate(BaseModel):
+    workspace_id: str = Field(..., min_length=1, max_length=100, description="Workspace ID owning this group")
     name: str = Field(..., min_length=1, max_length=255, description="Name of the academic group")
     code: Optional[str] = Field(None, min_length=6, max_length=50, description="Unique alphanumeric group code (auto-generated if omitted)")
 
@@ -37,6 +38,7 @@ class GroupCreate(BaseModel):
 
 class GroupJoin(BaseModel):
     code: str = Field(..., min_length=1, max_length=50, description="Unique Group Code to join")
+    workspace_id: Optional[str] = Field(None, min_length=1, max_length=100, description="Optional workspace scope when disambiguating group codes")
 
     @field_validator("code")
     @classmethod
@@ -64,6 +66,8 @@ class GroupEnrollRequest(BaseModel):
 
 class GroupResponse(BaseModel):
     id: int
+    workspace_id: str
+    workspace_name: Optional[str] = None
     name: str
     code: str
     created_at: datetime

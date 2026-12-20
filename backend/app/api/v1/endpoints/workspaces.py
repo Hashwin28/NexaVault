@@ -23,6 +23,7 @@ from app.models.workspace import (
     WorkspaceStaff,
     WorkspaceStaffRequest,
     WorkspaceGroup,
+    WorkspaceMembership,
     WorkspaceNotice,
 )
 from app.models.group import Group, GroupMembership
@@ -33,6 +34,10 @@ from app.schemas.workspace import (
     WorkspaceCreate,
     WorkspaceResponse,
     WorkspaceStudentResponse,
+    WorkspaceMemberResponse,
+    WorkspaceMemberAddRequest,
+    WorkspaceMemberStatusUpdate,
+    GroupAssignMemberRequest,
     WorkspaceStaffRequestResponse,
     WorkspaceStaffRequestResolve,
     WorkspaceNoticeCreate,
@@ -47,7 +52,8 @@ from app.schemas.workspace import (
     DashboardNoticesResponse,
 )
 from app.core.permissions import (
-    get_user_active_group,
+    get_user_active_workspace_ids,
+    get_user_workspace_group,
     can_access_workspace,
     is_workspace_owner,
     is_workspace_staff,
@@ -67,6 +73,8 @@ from app.core.cache import (
     key_ws_rounds,
     key_ws_notices,
     invalidate_workspace,
+    invalidate_group,
+    invalidate_user,
     invalidate_rounds,
     invalidate_notices,
 )
@@ -208,37 +216,59 @@ def list_workspaces(
         cache.set(c_key, [r.model_dump() for r in results], ttl=300, tags=[f"user:{current_user.id}:workspaces"])
         return results
     else:
-        # Student view - batch queries to eliminate N+1 database roundtrips
-        active_group = get_user_active_group(db, current_user.id)
-        if not active_group:
-            return []
-
-        c_key = key_ws_list_student(current_user.id, active_group.id)
+        # Student view - workspace-centric membership + per-workspace group context
+        c_key = key_ws_list_student(current_user.id)
         cached = cache.get(c_key)
         if cached is not None:
             return [WorkspaceStudentResponse(**x) for x in cached]
 
-        enrollments = (
-            db.query(WorkspaceGroup)
-            .join(Workspace, WorkspaceGroup.workspace_id == Workspace.id)
-            .filter(WorkspaceGroup.group_id == active_group.id, Workspace.is_archived == False)
-            .order_by(WorkspaceGroup.enrolled_at.desc())
+        wm_rows = (
+            db.query(WorkspaceMembership)
+            .options(joinedload(WorkspaceMembership.workspace))
+            .join(Workspace, WorkspaceMembership.workspace_id == Workspace.id)
+            .filter(
+                WorkspaceMembership.user_id == current_user.id,
+                WorkspaceMembership.status == "ACTIVE",
+                Workspace.is_archived == False,
+            )
+            .order_by(WorkspaceMembership.joined_at.desc())
             .all()
         )
 
-        if not enrollments:
-            cache.set(c_key, [], ttl=300, tags=[f"user:{current_user.id}", f"group:{active_group.id}"])
+        if not wm_rows:
+            cache.set(c_key, [], ttl=300, tags=[f"user:{current_user.id}"])
             return []
 
-        ws_ids = [enr.workspace_id for enr in enrollments]
+        ws_ids = [wm.workspace_id for wm in wm_rows]
 
-        # 1. Batch load projects
-        all_projects = (
-            db.query(Project)
-            .filter(Project.workspace_id.in_(ws_ids), Project.group_id == active_group.id)
+        # Active group memberships per workspace for this student
+        active_gms = (
+            db.query(GroupMembership)
+            .options(joinedload(GroupMembership.group))
+            .join(Group, GroupMembership.group_id == Group.id)
+            .filter(
+                GroupMembership.user_id == current_user.id,
+                GroupMembership.workspace_id.in_(ws_ids),
+                GroupMembership.status == "ACTIVE",
+                Group.is_deleted == False,
+            )
             .all()
         )
-        projects_by_ws = {p.workspace_id: p for p in all_projects}
+        group_by_ws = {gm.workspace_id: gm.group for gm in active_gms if gm.group}
+        group_ids = [g.id for g in group_by_ws.values()]
+
+        # 1. Batch load projects for the student's active groups in these workspaces
+        projects_by_ws = {}
+        if group_ids:
+            all_projects = (
+                db.query(Project)
+                .filter(Project.workspace_id.in_(ws_ids), Project.group_id.in_(group_ids))
+                .all()
+            )
+            for p in all_projects:
+                grp = group_by_ws.get(p.workspace_id)
+                if grp and grp.id == p.group_id:
+                    projects_by_ws[p.workspace_id] = p
 
         # 2. Batch load notices with eager author joined (exclude expired)
         now_utc = datetime.now(timezone.utc)
@@ -297,9 +327,21 @@ def list_workspaces(
                 )
             )
 
+        # Map WorkspaceGroup enrolled_at timestamps
+        wg_rows = (
+            db.query(WorkspaceGroup)
+            .filter(WorkspaceGroup.workspace_id.in_(ws_ids))
+            .all()
+        )
+        wg_map = {(wg.workspace_id, wg.group_id): wg for wg in wg_rows}
+
         results = []
-        for enr in enrollments:
-            ws = enr.workspace
+        for wm in wm_rows:
+            ws = wm.workspace
+            if not ws:
+                continue
+            grp = group_by_ws.get(ws.id)
+            wg = wg_map.get((ws.id, grp.id)) if grp else None
             project = projects_by_ws.get(ws.id)
             results.append(
                 WorkspaceStudentResponse(
@@ -309,14 +351,19 @@ def list_workspaces(
                     term=ws.term,
                     is_open=ws.is_open,
                     created_at=ws.created_at,
-                    enrolled_at=enr.enrolled_at,
+                    enrolled_at=wg.enrolled_at if wg else wm.joined_at,
+                    membership_status=wm.status,
+                    group_id=grp.id if grp else None,
+                    group_name=grp.name if grp else None,
+                    group_code=grp.code if grp else None,
                     has_project=project is not None,
                     project_id=project.id if project else None,
                     notices=notices_by_ws.get(ws.id, []),
                     review_rounds=rounds_by_ws.get(ws.id, [])
                 )
             )
-        cache.set(c_key, [r.model_dump() for r in results], ttl=300, tags=[f"user:{current_user.id}", f"group:{active_group.id}"])
+        tags = [f"user:{current_user.id}"] + [f"group:{gid}" for gid in group_ids]
+        cache.set(c_key, [r.model_dump() for r in results], ttl=300, tags=tags)
         return results
 
 
@@ -368,19 +415,17 @@ def _get_dashboard_workspace_scope(db: Session, current_user: User):
             detail="Unsupported role for workspace dashboard feeds.",
         )
 
-    active_group = get_user_active_group(db, current_user.id)
-    if not active_group:
+    active_ws_ids = get_user_active_workspace_ids(db, current_user.id)
+    if not active_ws_ids:
         return {}, False, None
 
-    enrollments = (
-        db.query(WorkspaceGroup)
-        .options(joinedload(WorkspaceGroup.workspace))
-        .join(Workspace, WorkspaceGroup.workspace_id == Workspace.id)
-        .filter(WorkspaceGroup.group_id == active_group.id, Workspace.is_archived == False)
+    workspaces = (
+        db.query(Workspace)
+        .filter(Workspace.id.in_(active_ws_ids), Workspace.is_archived == False)
         .all()
     )
-    ws_map = {enr.workspace.id: enr.workspace for enr in enrollments if enr.workspace}
-    return ws_map, False, active_group
+    ws_map = {ws.id: ws for ws in workspaces}
+    return ws_map, False, None
 
 
 @router.get("/dashboard/deadlines", response_model=DashboardDeadlinesResponse)
@@ -391,10 +436,10 @@ def get_dashboard_deadlines(
 ):
     """
     Returns upcoming and overdue open review-round deadlines across the user's
-    accessible (enrolled for students, managed for staff) non-archived workspaces,
+    accessible (active membership for students, managed for staff) non-archived workspaces,
     sorted soonest-first.
     """
-    ws_map, is_staff, active_group = _get_dashboard_workspace_scope(db, current_user)
+    ws_map, is_staff, _ = _get_dashboard_workspace_scope(db, current_user)
     if not ws_map:
         return DashboardDeadlinesResponse(items=[], total_count=0)
 
@@ -408,25 +453,39 @@ def get_dashboard_deadlines(
 
     project_by_ws = {}
     submission_status_by_round = {}
-    if not is_staff and active_group:
-        projects = (
-            db.query(Project)
-            .filter(Project.workspace_id.in_(ws_ids), Project.group_id == active_group.id)
+    if not is_staff:
+        active_gms = (
+            db.query(GroupMembership)
+            .filter(
+                GroupMembership.user_id == current_user.id,
+                GroupMembership.workspace_id.in_(ws_ids),
+                GroupMembership.status == "ACTIVE",
+            )
             .all()
         )
-        project_by_ws = {p.workspace_id: p for p in projects}
-        proj_ids = [p.id for p in projects]
-        if proj_ids:
-            submissions = (
-                db.query(Submission)
-                .options(joinedload(Submission.versions))
-                .filter(Submission.project_id.in_(proj_ids))
+        group_ids = [gm.group_id for gm in active_gms]
+        ws_group_map = {gm.workspace_id: gm.group_id for gm in active_gms}
+        if group_ids:
+            projects = (
+                db.query(Project)
+                .filter(Project.workspace_id.in_(ws_ids), Project.group_id.in_(group_ids))
                 .all()
             )
-            for sub in submissions:
-                if sub.versions:
-                    latest_v = max(sub.versions, key=lambda v: v.version_number)
-                    submission_status_by_round[sub.round_id] = latest_v.status
+            for p in projects:
+                if ws_group_map.get(p.workspace_id) == p.group_id:
+                    project_by_ws[p.workspace_id] = p
+            proj_ids = [p.id for p in project_by_ws.values()]
+            if proj_ids:
+                submissions = (
+                    db.query(Submission)
+                    .options(joinedload(Submission.versions))
+                    .filter(Submission.project_id.in_(proj_ids))
+                    .all()
+                )
+                for sub in submissions:
+                    if sub.versions:
+                        latest_v = max(sub.versions, key=lambda v: v.version_number)
+                        submission_status_by_round[sub.round_id] = latest_v.status
 
     now_utc = datetime.now(timezone.utc)
     total_count = len(rounds)
@@ -554,7 +613,15 @@ def get_workspace_details(
         return res
 
     # Student view
-    active_group = get_user_active_group(db, current_user.id)
+    active_group = get_user_workspace_group(db, current_user.id, workspace_id)
+    wm = (
+        db.query(WorkspaceMembership)
+        .filter(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == current_user.id,
+        )
+        .first()
+    )
     c_key = key_ws_detail_student(workspace_id, current_user.id, active_group.id if active_group else None)
     cached = cache.get(c_key)
     if cached is not None:
@@ -632,7 +699,11 @@ def get_workspace_details(
         term=ws.term,
         is_open=ws.is_open,
         created_at=ws.created_at,
-        enrolled_at=enrollment.enrolled_at if enrollment else None,
+        enrolled_at=enrollment.enrolled_at if enrollment else (wm.joined_at if wm else None),
+        membership_status=wm.status if wm else "ACTIVE",
+        group_id=active_group.id if active_group else None,
+        group_name=active_group.name if active_group else None,
+        group_code=active_group.code if active_group else None,
         has_project=project is not None,
         project_id=project.id if project else None,
         notices=notice_responses,
@@ -1076,7 +1147,7 @@ def list_workspace_groups(
                 "joined_at": m.joined_at,
             }
             for m in group.memberships
-            if m.user
+            if m.user and m.status == "ACTIVE"
         ]
 
         proj = project_by_group.get(group.id)
@@ -1229,7 +1300,7 @@ def list_workspace_projects(
                     "roll_number": m.user.roll_number or m.user.email.split("@")[0],
                 }
                 for m in group.memberships
-                if m.user
+                if m.user and m.status == "ACTIVE"
             ]
 
         prog_pct = calculate_project_progress(db, proj.id)
@@ -2168,3 +2239,535 @@ def delete_review_round(
     db.commit()
     invalidate_rounds(workspace_id)
     return {"message": f"Review round {round_id} deleted successfully."}
+
+
+# --- WORKSPACE MEMBERSHIP & SCOPED GROUP ASSIGNMENT ---
+
+VALID_WORKSPACE_MEMBERSHIP_STATUSES = {"INVITED", "ACTIVE", "SUSPENDED", "REMOVED", "LEFT"}
+
+
+@router.post("/{workspace_id}/enroll", response_model=WorkspaceStudentResponse)
+def enroll_in_workspace(
+    workspace_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_student: User = Depends(get_current_student),
+):
+    """
+    Allows a student to enroll in an open, non-archived workspace independently of group assignment.
+    Preserves suspended/removed restrictions and returns the workspace student view.
+    """
+    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found.")
+    if ws.is_archived or not ws.is_open:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Workspace is currently closed or archived.",
+        )
+
+    wm = (
+        db.query(WorkspaceMembership)
+        .filter(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == current_student.id,
+        )
+        .first()
+    )
+    if wm:
+        if wm.status in ("SUSPENDED", "REMOVED"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your membership in this workspace has been suspended or removed.",
+            )
+        if wm.status != "ACTIVE":
+            wm.status = "ACTIVE"
+            wm.revoked_at = None
+    else:
+        wm = WorkspaceMembership(
+            workspace_id=workspace_id,
+            user_id=current_student.id,
+            role="STUDENT",
+            status="ACTIVE",
+        )
+        db.add(wm)
+
+    db.flush()
+    log_audit(
+        db=db,
+        actor_id=current_student.id,
+        action_type="WORKSPACE_MEMBER_ENROLLED",
+        entity_type="WORKSPACE",
+        workspace_id=workspace_id,
+        new_value={"user_id": current_student.id, "status": "ACTIVE"},
+        ip_address=get_real_client_ip(request),
+    )
+    db.commit()
+    invalidate_user(current_student.id)
+    invalidate_workspace(workspace_id)
+    return get_workspace_details(workspace_id=workspace_id, db=db, current_user=current_student)
+
+
+@router.post("/{workspace_id}/leave")
+def leave_workspace(
+    workspace_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_student: User = Depends(get_current_student),
+):
+    """
+    Allows a student to leave a workspace.
+    Atomically deactivates any ACTIVE group membership in this workspace while preserving
+    all historical projects, submissions, and results.
+    """
+    wm = (
+        db.query(WorkspaceMembership)
+        .filter(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == current_student.id,
+            WorkspaceMembership.status == "ACTIVE",
+        )
+        .first()
+    )
+    if not wm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You do not hold an active membership in this workspace.",
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    wm.status = "LEFT"
+    wm.revoked_at = now_utc
+
+    active_gms = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.user_id == current_student.id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .all()
+    )
+    for gm in active_gms:
+        gm.status = "INACTIVE"
+        gm.left_at = now_utc
+        invalidate_group(gm.group_id)
+
+    log_audit(
+        db=db,
+        actor_id=current_student.id,
+        action_type="WORKSPACE_MEMBER_LEFT",
+        entity_type="WORKSPACE",
+        workspace_id=workspace_id,
+        new_value={"user_id": current_student.id, "deactivated_groups": [g.group_id for g in active_gms]},
+        ip_address=get_real_client_ip(request),
+    )
+    db.commit()
+    invalidate_user(current_student.id)
+    invalidate_workspace(workspace_id)
+    return {"message": f"Left workspace '{workspace_id}' successfully."}
+
+
+@router.get("/{workspace_id}/members", response_model=List[WorkspaceMemberResponse])
+def list_workspace_members(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Lists workspace memberships and their current group assignments within this workspace."""
+    if not is_workspace_staff(db, current_staff.id, workspace_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found or access denied.",
+        )
+
+    wms = (
+        db.query(WorkspaceMembership)
+        .options(joinedload(WorkspaceMembership.user))
+        .filter(WorkspaceMembership.workspace_id == workspace_id)
+        .order_by(WorkspaceMembership.joined_at.asc())
+        .all()
+    )
+    active_gms = (
+        db.query(GroupMembership)
+        .options(joinedload(GroupMembership.group))
+        .filter(GroupMembership.workspace_id == workspace_id, GroupMembership.status == "ACTIVE")
+        .all()
+    )
+    gm_by_user = {gm.user_id: gm for gm in active_gms}
+
+    items = []
+    for wm in wms:
+        if not wm.user:
+            continue
+        gm = gm_by_user.get(wm.user_id)
+        items.append(
+            WorkspaceMemberResponse(
+                id=wm.id,
+                workspace_id=wm.workspace_id,
+                user_id=wm.user_id,
+                full_name=wm.user.full_name,
+                email=wm.user.email,
+                roll_number=wm.user.roll_number,
+                role=wm.role,
+                status=wm.status,
+                joined_at=wm.joined_at,
+                updated_at=wm.updated_at,
+                revoked_at=wm.revoked_at,
+                group_id=gm.group_id if gm else None,
+                group_name=gm.group.name if (gm and gm.group) else None,
+            )
+        )
+    return items
+
+
+@router.post("/{workspace_id}/members", response_model=WorkspaceMemberResponse, status_code=status.HTTP_201_CREATED)
+def add_workspace_member(
+    workspace_id: str,
+    member_in: WorkspaceMemberAddRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Enrolls or invites a user into the workspace."""
+    if not is_workspace_staff(db, current_staff.id, workspace_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found or access denied.",
+        )
+
+    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found.")
+
+    status_upper = (member_in.status or "ACTIVE").strip().upper()
+    if status_upper not in VALID_WORKSPACE_MEMBERSHIP_STATUSES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid workspace membership status.")
+
+    target_user = None
+    if member_in.user_id is not None:
+        target_user = db.query(User).filter(User.id == member_in.user_id).first()
+    elif member_in.email:
+        target_user = db.query(User).filter(func.lower(User.email) == member_in.email.strip().lower()).first()
+    if not target_user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found.")
+
+    existing = (
+        db.query(WorkspaceMembership)
+        .filter(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == target_user.id,
+        )
+        .first()
+    )
+    if existing:
+        existing.status = status_upper
+        existing.role = (member_in.role or existing.role or "STUDENT").strip().upper()
+        if status_upper == "ACTIVE":
+            existing.revoked_at = None
+        wm = existing
+    else:
+        wm = WorkspaceMembership(
+            workspace_id=workspace_id,
+            user_id=target_user.id,
+            role=(member_in.role or "STUDENT").strip().upper(),
+            status=status_upper,
+        )
+        db.add(wm)
+
+    db.flush()
+    log_audit(
+        db=db,
+        actor_id=current_staff.id,
+        action_type="WORKSPACE_MEMBER_ADDED",
+        entity_type="WORKSPACE",
+        workspace_id=workspace_id,
+        new_value={"user_id": target_user.id, "status": wm.status, "role": wm.role},
+        ip_address=get_real_client_ip(request),
+    )
+    db.commit()
+    db.refresh(wm)
+    invalidate_user(target_user.id)
+    invalidate_workspace(workspace_id)
+
+    gm = (
+        db.query(GroupMembership)
+        .options(joinedload(GroupMembership.group))
+        .filter(
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.user_id == target_user.id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .first()
+    )
+    return WorkspaceMemberResponse(
+        id=wm.id,
+        workspace_id=wm.workspace_id,
+        user_id=wm.user_id,
+        full_name=target_user.full_name,
+        email=target_user.email,
+        roll_number=target_user.roll_number,
+        role=wm.role,
+        status=wm.status,
+        joined_at=wm.joined_at,
+        updated_at=wm.updated_at,
+        left_at=wm.left_at,
+        group_id=gm.group_id if gm else None,
+        group_name=gm.group.name if (gm and gm.group) else None,
+    )
+
+
+@router.patch("/{workspace_id}/members/{user_id}", response_model=WorkspaceMemberResponse)
+def update_workspace_member_status(
+    workspace_id: str,
+    user_id: int,
+    status_in: WorkspaceMemberStatusUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Updates workspace membership status and atomically revokes active group memberships if deactivated."""
+    if not is_workspace_staff(db, current_staff.id, workspace_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found or access denied.")
+
+    new_status = (status_in.status or "").strip().upper()
+    if new_status not in VALID_WORKSPACE_MEMBERSHIP_STATUSES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid membership status.")
+
+    wm = (
+        db.query(WorkspaceMembership)
+        .options(joinedload(WorkspaceMembership.user))
+        .filter(WorkspaceMembership.workspace_id == workspace_id, WorkspaceMembership.user_id == user_id)
+        .first()
+    )
+    if not wm:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace membership not found.")
+
+    old_status = wm.status
+    wm.status = new_status
+    now_utc = datetime.now(timezone.utc)
+    if new_status in ("REMOVED", "SUSPENDED", "LEFT"):
+        wm.revoked_at = now_utc
+        active_gms = (
+            db.query(GroupMembership)
+            .filter(
+                GroupMembership.workspace_id == workspace_id,
+                GroupMembership.user_id == user_id,
+                GroupMembership.status == "ACTIVE",
+            )
+            .all()
+        )
+        gm_status = "REMOVED" if new_status == "REMOVED" else "INACTIVE"
+        for gm in active_gms:
+            gm.status = gm_status
+            gm.left_at = now_utc
+            invalidate_group(gm.group_id)
+    elif new_status == "ACTIVE":
+        wm.revoked_at = None
+
+    log_audit(
+        db=db,
+        actor_id=current_staff.id,
+        action_type="WORKSPACE_MEMBER_STATUS_UPDATED",
+        entity_type="WORKSPACE",
+        workspace_id=workspace_id,
+        old_value={"user_id": user_id, "status": old_status},
+        new_value={"user_id": user_id, "status": new_status},
+        ip_address=get_real_client_ip(request),
+    )
+    db.commit()
+    db.refresh(wm)
+    invalidate_user(user_id)
+    invalidate_workspace(workspace_id)
+
+    gm = (
+        db.query(GroupMembership)
+        .options(joinedload(GroupMembership.group))
+        .filter(
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.user_id == user_id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .first()
+    )
+    return WorkspaceMemberResponse(
+        id=wm.id,
+        workspace_id=wm.workspace_id,
+        user_id=wm.user_id,
+        full_name=wm.user.full_name if wm.user else "",
+        email=wm.user.email if wm.user else "",
+        roll_number=wm.user.roll_number if wm.user else None,
+        role=wm.role,
+        status=wm.status,
+        joined_at=wm.joined_at,
+        updated_at=wm.updated_at,
+        left_at=wm.left_at,
+        group_id=gm.group_id if gm else None,
+        group_name=gm.group.name if (gm and gm.group) else None,
+    )
+
+
+@router.delete("/{workspace_id}/members/{user_id}")
+def remove_workspace_member(
+    workspace_id: str,
+    user_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Revokes a member's workspace membership and atomically deactivates their group assignment in that workspace."""
+    if not is_workspace_staff(db, current_staff.id, workspace_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found or access denied.")
+
+    wm = (
+        db.query(WorkspaceMembership)
+        .filter(WorkspaceMembership.workspace_id == workspace_id, WorkspaceMembership.user_id == user_id)
+        .first()
+    )
+    if not wm:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace membership not found.")
+
+    now_utc = datetime.now(timezone.utc)
+    wm.status = "REMOVED"
+    wm.revoked_at = now_utc
+
+    active_gms = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.user_id == user_id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .all()
+    )
+    for gm in active_gms:
+        gm.status = "REMOVED"
+        gm.left_at = now_utc
+        invalidate_group(gm.group_id)
+
+    log_audit(
+        db=db,
+        actor_id=current_staff.id,
+        action_type="WORKSPACE_MEMBER_REMOVED",
+        entity_type="WORKSPACE",
+        workspace_id=workspace_id,
+        new_value={"user_id": user_id, "deactivated_groups": [g.group_id for g in active_gms]},
+        ip_address=get_real_client_ip(request),
+    )
+    db.commit()
+    invalidate_user(user_id)
+    invalidate_workspace(workspace_id)
+    return {"message": f"Member {user_id} removed from workspace '{workspace_id}'."}
+
+
+@router.post("/{workspace_id}/groups/{group_id}/assign")
+def assign_student_to_workspace_group(
+    workspace_id: str,
+    group_id: int,
+    assign_in: GroupAssignMemberRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """
+    Assigns or reassigns an active workspace member to a group owned by this workspace.
+    Previous active group memberships in this workspace are retained as INACTIVE with left_at set.
+    """
+    if not is_workspace_staff(db, current_staff.id, workspace_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found or access denied.")
+
+    group = (
+        db.query(Group)
+        .filter(Group.id == group_id, Group.workspace_id == workspace_id, Group.is_deleted == False)
+        .first()
+    )
+    if not group:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Group not found in this workspace.",
+        )
+
+    wm = (
+        db.query(WorkspaceMembership)
+        .filter(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == assign_in.user_id,
+            WorkspaceMembership.status == "ACTIVE",
+        )
+        .first()
+    )
+    if not wm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Student must hold an ACTIVE workspace membership before being assigned to a group in this workspace.",
+        )
+
+    # Check if already actively in this target group
+    current_target = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.group_id == group_id,
+            GroupMembership.user_id == assign_in.user_id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .first()
+    )
+    if current_target:
+        return {"message": "Student is already assigned to this group."}
+
+    # Check capacity (5 active members)
+    member_count = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.group_id == group_id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .count()
+    )
+    if member_count >= 5:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Group '{group.name}' has reached its maximum capacity of 5 members.",
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    # Mark any previous active group in THIS workspace as INACTIVE (preserving history)
+    prev_active = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.user_id == assign_in.user_id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .all()
+    )
+    for pgm in prev_active:
+        pgm.status = "INACTIVE"
+        pgm.left_at = now_utc
+        invalidate_group(pgm.group_id)
+
+    db.add(
+        GroupMembership(
+            workspace_id=workspace_id,
+            group_id=group_id,
+            user_id=assign_in.user_id,
+            status="ACTIVE",
+        )
+    )
+    log_audit(
+        db=db,
+        actor_id=current_staff.id,
+        action_type="GROUP_MEMBER_ASSIGNED",
+        entity_type="GROUP",
+        entity_id=group_id,
+        workspace_id=workspace_id,
+        new_value={"user_id": assign_in.user_id, "previous_groups": [p.group_id for p in prev_active]},
+        ip_address=get_real_client_ip(request),
+    )
+    db.commit()
+    invalidate_group(group_id)
+    invalidate_user(assign_in.user_id)
+    invalidate_workspace(workspace_id)
+    return {"message": f"Assigned user {assign_in.user_id} to group '{group.name}' in workspace '{workspace_id}'."}

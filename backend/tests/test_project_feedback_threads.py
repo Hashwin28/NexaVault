@@ -70,14 +70,22 @@ def seed_thread_env():
     db.flush()
     db.add(WorkspaceStaff(workspace_id=ws_cs.id, user_id=staff_assigned.id, role="owner"))
 
-    g1 = Group(name="Team One", code="T1-CODE", created_by=student_team1.id)
-    g2 = Group(name="Team Two", code="T2-CODE", created_by=student_team2.id)
+    from app.models.workspace import WorkspaceMembership
+
+    g1 = Group(workspace_id=ws_cs.id, name="Team One", code="T1-CODE", created_by=student_team1.id)
+    g2 = Group(workspace_id=ws_cs.id, name="Team Two", code="T2-CODE", created_by=student_team2.id)
     db.add_all([g1, g2])
     db.flush()
 
     db.add_all([
-        GroupMembership(group_id=g1.id, user_id=student_team1.id),
-        GroupMembership(group_id=g2.id, user_id=student_team2.id),
+        WorkspaceMembership(workspace_id=ws_cs.id, user_id=student_team1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_cs.id, user_id=student_team2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db.flush()
+
+    db.add_all([
+        GroupMembership(workspace_id=ws_cs.id, group_id=g1.id, user_id=student_team1.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_cs.id, group_id=g2.id, user_id=student_team2.id, status="ACTIVE"),
     ])
     db.add_all([
         WorkspaceGroup(workspace_id=ws_cs.id, group_id=g1.id, enrolled_by=student_team1.id),

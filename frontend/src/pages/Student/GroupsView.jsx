@@ -13,6 +13,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { groupApi } from '../../api/groupApi';
+import { workspaceApi } from '../../api/workspaceApi';
 import { useAuth } from '../../context/AuthContext';
 import { GroupAnnouncementsPanel } from '../../components/common/GroupAnnouncementsPanel';
 
@@ -22,11 +23,15 @@ export const GroupsView = ({ onNavigate }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
-  const [group, setGroup] = useState(null);
+  const [groups, setGroups] = useState([]);
+  const [workspaces, setWorkspaces] = useState([]);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
 
   // Form states
+  const [createWorkspaceId, setCreateWorkspaceId] = useState('');
   const [createName, setCreateName] = useState('');
   const [createCode, setCreateCode] = useState('');
+  const [joinWorkspaceId, setJoinWorkspaceId] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [newCustomCode, setNewCustomCode] = useState('');
   const [enrollWorkspaceId, setEnrollWorkspaceId] = useState('');
@@ -38,18 +43,35 @@ export const GroupsView = ({ onNavigate }) => {
   const [submitting, setSubmitting] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  const loadGroup = async () => {
+  const group = groups.find((g) => g.workspace_id === selectedWorkspaceId) || null;
+
+  const loadGroup = async (preferredWsId = null) => {
     setLoading(true);
     setError(null);
     try {
-      const data = await groupApi.getMyGroup();
-      setGroup(data);
+      const [myGroupsRes, wsRes] = await Promise.allSettled([
+        groupApi.getMyGroups(),
+        workspaceApi.getMyWorkspaces(),
+      ]);
+
+      const loadedGroups = myGroupsRes.status === 'fulfilled' ? (myGroupsRes.value || []) : [];
+      const loadedWorkspaces = wsRes.status === 'fulfilled' ? (wsRes.value || []) : [];
+
+      setGroups(loadedGroups);
+      setWorkspaces(loadedWorkspaces);
+
+      const candidateWsIds = [
+        ...loadedWorkspaces.map((w) => w.id),
+        ...loadedGroups.map((g) => g.workspace_id).filter((id) => !loadedWorkspaces.some((w) => w.id === id)),
+      ];
+
+      setSelectedWorkspaceId((prev) => {
+        if (preferredWsId && candidateWsIds.includes(preferredWsId)) return preferredWsId;
+        if (prev && candidateWsIds.includes(prev)) return prev;
+        return loadedGroups[0]?.workspace_id || loadedWorkspaces[0]?.id || '';
+      });
     } catch (err) {
-      if (err.status === 404) {
-        setGroup(null);
-      } else {
-        setError(err.message);
-      }
+      setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -61,17 +83,22 @@ export const GroupsView = ({ onNavigate }) => {
 
   const handleCreateGroup = async (e) => {
     e.preventDefault();
-    if (!createName.trim()) return;
+    const targetWsId = (createWorkspaceId || selectedWorkspaceId).trim();
+    if (!createName.trim() || !targetWsId) {
+      setError('Please provide both a Workspace ID and a Group Name.');
+      return;
+    }
 
     setSubmitting(true);
     setError(null);
     setSuccessMsg(null);
     try {
-      const res = await groupApi.createGroup(createName.trim(), createCode.trim() || null);
-      setGroup(res);
-      setSuccessMsg(`Group "${res.name}" created successfully!`);
+      const res = await groupApi.createGroup(createName.trim(), createCode.trim() || null, targetWsId);
+      setSuccessMsg(`Group "${res.name}" created in workspace "${targetWsId}"!`);
       setCreateName('');
       setCreateCode('');
+      setCreateWorkspaceId('');
+      await loadGroup(res.workspace_id || targetWsId);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -87,10 +114,12 @@ export const GroupsView = ({ onNavigate }) => {
     setError(null);
     setSuccessMsg(null);
     try {
-      const res = await groupApi.joinGroup(joinCode.trim().toUpperCase());
-      setGroup(res);
-      setSuccessMsg(`Joined group "${res.name}" successfully!`);
+      const targetWsId = (joinWorkspaceId || '').trim() || null;
+      const res = await groupApi.joinGroup(joinCode.trim().toUpperCase(), targetWsId);
+      setSuccessMsg(`Joined group "${res.name}" in workspace "${res.workspace_id}"!`);
       setJoinCode('');
+      setJoinWorkspaceId('');
+      await loadGroup(res.workspace_id);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -107,7 +136,7 @@ export const GroupsView = ({ onNavigate }) => {
     setSuccessMsg(null);
     try {
       const res = await groupApi.changeCode(group.id, newCustomCode.trim() ? newCustomCode.trim().toUpperCase() : null);
-      setGroup(res);
+      setGroups((prev) => prev.map((g) => (g.id === res.id ? res : g)));
       setSuccessMsg('Group code successfully updated! Old code has been invalidated.');
       setShowCodeModal(false);
       setNewCustomCode('');
@@ -120,17 +149,18 @@ export const GroupsView = ({ onNavigate }) => {
 
   const handleEnrollWorkspace = async (e) => {
     e.preventDefault();
-    if (!group || !enrollWorkspaceId.trim()) return;
+    const targetWsId = enrollWorkspaceId.trim();
+    if (!targetWsId) return;
 
     setSubmitting(true);
     setError(null);
     setSuccessMsg(null);
     try {
-      const res = await groupApi.enrollWorkspace(group.id, enrollWorkspaceId.trim());
-      setSuccessMsg(res.message);
+      const wsRes = await workspaceApi.enrollInWorkspace(targetWsId);
+      setSuccessMsg(`Enrolled in workspace "${wsRes.name}" (${wsRes.id}). You can now create or join a group inside it.`);
       setShowEnrollModal(false);
       setEnrollWorkspaceId('');
-      if (res.group) setGroup(res.group);
+      await loadGroup(wsRes.id);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -147,8 +177,8 @@ export const GroupsView = ({ onNavigate }) => {
     try {
       const res = await groupApi.leaveGroup(group.id);
       setSuccessMsg(res.message);
-      setGroup(null);
       setShowLeaveConfirm(false);
+      await loadGroup(selectedWorkspaceId);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -188,34 +218,78 @@ export const GroupsView = ({ onNavigate }) => {
           </p>
         </div>
 
-        {group && (
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setShowCodeModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-vault-canvas hover:bg-vault-elevated border border-vault-border text-slate-200 text-xs font-medium transition-colors"
-            >
-              <RefreshCw size={14} />
-              <span>Change Code</span>
-            </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowEnrollModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold shadow-sm transition-colors"
+          >
+            <Layers size={14} />
+            <span>Enroll in Workspace</span>
+          </button>
 
-            <button
-              onClick={() => setShowEnrollModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold shadow-sm transition-colors"
-            >
-              <Layers size={14} />
-              <span>Enroll in Workspace</span>
-            </button>
+          {group && (
+            <>
+              <button
+                onClick={() => setShowCodeModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-vault-canvas hover:bg-vault-elevated border border-vault-border text-slate-200 text-xs font-medium transition-colors"
+              >
+                <RefreshCw size={14} />
+                <span>Change Code</span>
+              </button>
 
-            <button
-              onClick={() => setShowLeaveConfirm(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-medium transition-colors"
-            >
-              <LogOut size={14} />
-              <span>Leave</span>
-            </button>
-          </div>
-        )}
+              <button
+                onClick={() => setShowLeaveConfirm(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-medium transition-colors"
+              >
+                <LogOut size={14} />
+                <span>Leave</span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
+
+      {/* Workspace Context Switcher (Stage 3: Workspace-Scoped Groups) */}
+      {(workspaces.length > 0 || groups.length > 0) && (
+        <div className="p-4 rounded-xl bg-vault-surface border border-vault-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <span className="text-[11px] font-mono uppercase tracking-wider text-teal-400 block">
+              Workspace Context
+            </span>
+            <p className="text-xs text-slate-400">
+              Select a workspace to view or manage your group in that course. You can belong to a different group per workspace.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              ...workspaces.map((w) => ({ id: w.id, name: w.name })),
+              ...groups
+                .filter((g) => !workspaces.some((w) => w.id === g.workspace_id))
+                .map((g) => ({ id: g.workspace_id, name: g.workspace_name || g.workspace_id })),
+            ].map((wsItem) => {
+              const wsGroup = groups.find((g) => g.workspace_id === wsItem.id);
+              const isSelected = selectedWorkspaceId === wsItem.id;
+              return (
+                <button
+                  key={wsItem.id}
+                  type="button"
+                  onClick={() => setSelectedWorkspaceId(wsItem.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                    isSelected
+                      ? 'bg-teal-500/20 border-teal-500/50 text-teal-300'
+                      : 'bg-vault-canvas border-vault-border text-slate-300 hover:bg-vault-elevated'
+                  }`}
+                >
+                  <span>{wsItem.id}</span>
+                  {wsGroup && (
+                    <span className="ml-1.5 text-[10px] opacity-80">• {wsGroup.name}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Alerts */}
       {error && (
@@ -246,7 +320,7 @@ export const GroupsView = ({ onNavigate }) => {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-vault-border/50">
               <div className="space-y-1">
                 <span className="text-[11px] font-mono text-teal-400 uppercase tracking-wider bg-teal-950/80 px-2 py-0.5 rounded border border-teal-500/30">
-                  Active Group
+                  Active Group • {group.workspace_id}
                 </span>
                 <h3 className="text-xl font-bold text-white">{group.name}</h3>
                 <p className="text-xs text-slate-400">
@@ -352,6 +426,19 @@ export const GroupsView = ({ onNavigate }) => {
 
             <form onSubmit={handleCreateGroup} className="space-y-4">
               <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1.5">Workspace ID *</label>
+                <input
+                  type="text"
+                  placeholder="e.g. CS204-DSA"
+                  value={createWorkspaceId || selectedWorkspaceId}
+                  onChange={(e) => setCreateWorkspaceId(e.target.value)}
+                  required
+                  disabled={submitting}
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-vault-canvas border border-vault-border text-white text-xs font-mono placeholder:text-slate-500 focus:outline-none focus:border-teal-500/60"
+                />
+              </div>
+
+              <div>
                 <label className="text-xs font-semibold text-slate-300 block mb-1.5">Group Name *</label>
                 <input
                   type="text"
@@ -380,7 +467,7 @@ export const GroupsView = ({ onNavigate }) => {
 
               <button
                 type="submit"
-                disabled={submitting || !createName.trim()}
+                disabled={submitting || !createName.trim() || !(createWorkspaceId || selectedWorkspaceId).trim()}
                 className="w-full py-2.5 rounded-lg bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-slate-950 font-semibold text-xs shadow-sm transition-all flex items-center justify-center gap-2"
               >
                 <span>Create Group</span>
@@ -403,6 +490,20 @@ export const GroupsView = ({ onNavigate }) => {
 
             <form onSubmit={handleJoinGroup} className="space-y-4">
               <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+                  Workspace ID <span className="text-slate-500 font-normal">(Optional, narrows lookup if shared code exists)</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder={selectedWorkspaceId || 'e.g. CS204-DSA'}
+                  value={joinWorkspaceId}
+                  onChange={(e) => setJoinWorkspaceId(e.target.value)}
+                  disabled={submitting}
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-vault-canvas border border-vault-border text-white text-xs font-mono placeholder:text-slate-500 focus:outline-none focus:border-teal-500/60"
+                />
+              </div>
+
+              <div>
                 <label className="text-xs font-semibold text-slate-300 block mb-1.5">Group Code *</label>
                 <input
                   type="text"
@@ -417,7 +518,7 @@ export const GroupsView = ({ onNavigate }) => {
 
               <div className="p-3 rounded-lg bg-vault-canvas/60 text-[11px] text-slate-400 space-y-1">
                 <p>• Joining is immediate and requires no leader approval.</p>
-                <p>• A student can belong to only ONE group at a time.</p>
+                <p>• You can join one active group per workspace across multiple courses.</p>
                 <p>• Maximum group capacity is strictly 5 members.</p>
               </div>
 
@@ -489,12 +590,12 @@ export const GroupsView = ({ onNavigate }) => {
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-vault-surface border border-teal-500/30 rounded-2xl p-6 max-w-md w-full space-y-5 animate-in fade-in">
             <div className="flex items-center justify-between pb-3 border-b border-vault-border">
-              <h3 className="text-sm font-bold text-white font-sans uppercase">Enroll Group in Workspace</h3>
+              <h3 className="text-sm font-bold text-white font-sans uppercase">Enroll in Workspace</h3>
               <button onClick={() => setShowEnrollModal(false)} className="text-slate-400 hover:text-white">✕</button>
             </div>
 
             <p className="text-xs text-slate-400 leading-relaxed">
-              Enter the unique Workspace ID provided by your faculty (e.g. <span className="font-mono text-teal-400">CS204-DSA</span>). Your group must have at least 2 members.
+              Enter the Workspace ID provided by your faculty (e.g. <span className="font-mono text-teal-400">CS204-DSA</span>). Once enrolled, you can create or join a group dedicated to that workspace.
             </p>
 
             <form onSubmit={handleEnrollWorkspace} className="space-y-4">
@@ -524,7 +625,7 @@ export const GroupsView = ({ onNavigate }) => {
                   disabled={submitting || !enrollWorkspaceId.trim()}
                   className="px-4 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold"
                 >
-                  Enroll Group
+                  Enroll in Workspace
                 </button>
               </div>
             </form>

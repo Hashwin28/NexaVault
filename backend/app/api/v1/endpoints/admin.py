@@ -11,7 +11,7 @@ from app.api.deps import get_db, get_current_admin, get_optional_current_user
 from app.core.config import settings
 from app.core.rate_limit import get_real_client_ip, limiter
 from app.models.user import RefreshToken, User
-from app.models.workspace import Workspace, WorkspaceStaff, WorkspaceGroup, WorkspaceNotice
+from app.models.workspace import Workspace, WorkspaceStaff, WorkspaceGroup, WorkspaceMembership, WorkspaceNotice
 from app.models.group import Group, GroupMembership
 from app.models.project import Project, ProjectUpdate
 from app.models.review import ReviewRound, Submission, SubmissionVersion, Review, ResultEntry
@@ -309,10 +309,15 @@ def get_admin_dashboard(
             .subquery()
         )
         total_students = (
-            db.query(GroupMembership)
-            .filter(GroupMembership.group_id.in_(student_group_ids))
+            db.query(GroupMembership.user_id)
+            .filter(
+                GroupMembership.group_id.in_(student_group_ids),
+                GroupMembership.workspace_id.in_(ws_ids),
+                GroupMembership.status == "ACTIVE",
+            )
             .join(User, GroupMembership.user_id == User.id)
             .filter(User.role == "student")
+            .distinct()
             .count()
         )
 
@@ -885,11 +890,15 @@ def get_admin_project(
             detail="Access denied: project is not in your department's workspaces.",
         )
 
-    # Group members
+    # Group members (ACTIVE in this workspace)
     memberships = (
         db.query(GroupMembership)
         .options(joinedload(GroupMembership.user))
-        .filter(GroupMembership.group_id == project.group_id)
+        .filter(
+            GroupMembership.group_id == project.group_id,
+            GroupMembership.workspace_id == project.workspace_id,
+            GroupMembership.status == "ACTIVE",
+        )
         .all()
     )
     members = [
@@ -1138,13 +1147,15 @@ def list_admin_students(
         .subquery()
     )
 
-    # Get user IDs in those groups
+    # Get user IDs in those groups or workspaces
     query = (
         db.query(User)
         .join(GroupMembership, GroupMembership.user_id == User.id)
         .filter(
             User.role == "student",
             GroupMembership.group_id.in_(enrolled_group_ids_subq),
+            GroupMembership.workspace_id.in_(effective_ws_ids),
+            GroupMembership.status == "ACTIVE",
         )
     )
 
@@ -1172,20 +1183,24 @@ def list_admin_students(
         membership = (
             db.query(GroupMembership)
             .options(joinedload(GroupMembership.group))
-            .filter(GroupMembership.user_id == u.id)
+            .filter(
+                GroupMembership.user_id == u.id,
+                GroupMembership.workspace_id.in_(effective_ws_ids),
+                GroupMembership.status == "ACTIVE",
+            )
             .first()
         )
         group_id = membership.group_id if membership else None
         group_name = membership.group.name if membership and membership.group else None
 
-        # Count workspaces the student is enrolled in (via group)
-        ws_count = 0
-        if membership:
-            ws_count = (
-                db.query(WorkspaceGroup)
-                .filter(WorkspaceGroup.group_id == membership.group_id)
-                .count()
+        ws_count = (
+            db.query(WorkspaceMembership)
+            .filter(
+                WorkspaceMembership.user_id == u.id,
+                WorkspaceMembership.status == "ACTIVE",
             )
+            .count()
+        )
 
         items.append(
             AdminStudentDetailResponse(
@@ -1237,25 +1252,22 @@ def get_admin_student_detail(
 
     admin_ws_ids = get_admin_workspace_ids(db, current_admin)
 
-    # Check student's group enrollment in admin's workspaces
-    membership = (
+    # Check student's workspace/group enrollments in admin's workspaces
+    memberships = (
         db.query(GroupMembership)
         .options(joinedload(GroupMembership.group))
-        .filter(GroupMembership.user_id == user_id)
-        .first()
+        .filter(GroupMembership.user_id == user_id, GroupMembership.status == "ACTIVE")
+        .all()
     )
-
-    enrolled_in_admin_ws = False
-    ws_count = 0
-    if membership:
-        enrolled_ws = (
-            db.query(WorkspaceGroup)
-            .filter(WorkspaceGroup.group_id == membership.group_id)
-            .all()
-        )
-        enrolled_ws_ids = [e.workspace_id for e in enrolled_ws]
-        ws_count = len(enrolled_ws_ids)
-        enrolled_in_admin_ws = any(wid in admin_ws_ids for wid in enrolled_ws_ids)
+    active_wms = (
+        db.query(WorkspaceMembership)
+        .filter(WorkspaceMembership.user_id == user_id, WorkspaceMembership.status == "ACTIVE")
+        .all()
+    )
+    active_ws_ids = {wm.workspace_id for wm in active_wms} | {m.workspace_id for m in memberships}
+    ws_count = len(active_ws_ids)
+    enrolled_in_admin_ws = any(wid in admin_ws_ids for wid in active_ws_ids)
+    membership = next((m for m in memberships if m.workspace_id in admin_ws_ids), memberships[0] if memberships else None)
 
     if not enrolled_in_admin_ws:
         raise HTTPException(
@@ -1327,15 +1339,18 @@ def update_user_account_status(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Access denied: student is not enrolled in your department's workspaces.",
                 )
-            membership = db.query(GroupMembership).filter(GroupMembership.user_id == user_id).first()
-            enrolled_in_admin_ws = False
-            if membership:
-                enrolled_ws = (
-                    db.query(WorkspaceGroup)
-                    .filter(WorkspaceGroup.group_id == membership.group_id)
-                    .all()
-                )
-                enrolled_in_admin_ws = any(e.workspace_id in admin_ws_ids for e in enrolled_ws)
+            memberships = (
+                db.query(GroupMembership)
+                .filter(GroupMembership.user_id == user_id, GroupMembership.status == "ACTIVE")
+                .all()
+            )
+            wms = (
+                db.query(WorkspaceMembership)
+                .filter(WorkspaceMembership.user_id == user_id, WorkspaceMembership.status == "ACTIVE")
+                .all()
+            )
+            active_ws_ids = {wm.workspace_id for wm in wms} | {m.workspace_id for m in memberships}
+            enrolled_in_admin_ws = any(wid in admin_ws_ids for wid in active_ws_ids)
             if not enrolled_in_admin_ws:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,

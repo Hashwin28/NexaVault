@@ -39,6 +39,18 @@ export const workspaceApi = {
   getWorkspaceGroups: (id) => apiRequest(`/workspaces/${id}/groups`),
   getWorkspaceProjects: (id) => apiRequest(`/workspaces/${id}/projects`),
 
+  // Workspace Membership & Scoped Group Assignment (Stage 3)
+  enrollInWorkspace: (id) => apiRequest(`/workspaces/${id}/enroll`, { method: 'POST' }),
+  leaveWorkspace: (id) => apiRequest(`/workspaces/${id}/leave`, { method: 'POST' }),
+  getWorkspaceMembers: (id) => apiRequest(`/workspaces/${id}/members`),
+  addWorkspaceMember: (id, data) => apiRequest(`/workspaces/${id}/members`, { method: 'POST', body: data }),
+  updateWorkspaceMemberStatus: (id, userId, status) =>
+    apiRequest(`/workspaces/${id}/members/${userId}`, { method: 'PATCH', body: { status } }),
+  removeWorkspaceMember: (id, userId) =>
+    apiRequest(`/workspaces/${id}/members/${userId}`, { method: 'DELETE' }),
+  assignGroupMember: (id, groupId, userId) =>
+    apiRequest(`/workspaces/${id}/groups/${groupId}/assign`, { method: 'POST', body: { user_id: userId } }),
+
   // Dashboard visibility feeds (Student + Staff)
   getDashboardDeadlines: (limit = 5) => apiRequest(`/workspaces/dashboard/deadlines?limit=${limit}`),
   getDashboardNotices: (limit = 5) => apiRequest(`/workspaces/dashboard/notices?limit=${limit}`),

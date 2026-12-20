@@ -125,8 +125,11 @@ def setup_staff_env(db_session: Session):
     db_session.add(round1)
     db_session.flush()
 
+    from app.models.workspace import WorkspaceMembership
+
     # Group A: Has 2 members, enrolled in ws1
     group_a = Group(
+        workspace_id=ws1_id,
         name=f"Team Alpha {uid}",
         code=f"GA-{uid[:4]}",
         created_by=student_a1.id,
@@ -135,8 +138,14 @@ def setup_staff_env(db_session: Session):
     db_session.add(group_a)
     db_session.flush()
 
-    mem_a1 = GroupMembership(group_id=group_a.id, user_id=student_a1.id)
-    mem_a2 = GroupMembership(group_id=group_a.id, user_id=student_a2.id)
+    db_session.add_all([
+        WorkspaceMembership(workspace_id=ws1_id, user_id=student_a1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws1_id, user_id=student_a2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db_session.flush()
+
+    mem_a1 = GroupMembership(workspace_id=ws1_id, group_id=group_a.id, user_id=student_a1.id, status="ACTIVE")
+    mem_a2 = GroupMembership(workspace_id=ws1_id, group_id=group_a.id, user_id=student_a2.id, status="ACTIVE")
     enroll_a = WorkspaceGroup(workspace_id=ws1_id, group_id=group_a.id, enrolled_by=student_a1.id)
     db_session.add_all([mem_a1, mem_a2, enroll_a])
 
@@ -202,6 +211,7 @@ def setup_staff_env(db_session: Session):
 
     # Group B: Has 2 members, enrolled in ws1, but NO project created yet
     group_b = Group(
+        workspace_id=ws1_id,
         name=f"Team Beta {uid}",
         code=f"GB-{uid[:4]}",
         created_by=student_b1.id,
@@ -210,8 +220,14 @@ def setup_staff_env(db_session: Session):
     db_session.add(group_b)
     db_session.flush()
 
-    mem_b1 = GroupMembership(group_id=group_b.id, user_id=student_b1.id)
-    mem_b2 = GroupMembership(group_id=group_b.id, user_id=student_b2.id)
+    db_session.add_all([
+        WorkspaceMembership(workspace_id=ws1_id, user_id=student_b1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws1_id, user_id=student_b2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db_session.flush()
+
+    mem_b1 = GroupMembership(workspace_id=ws1_id, group_id=group_b.id, user_id=student_b1.id, status="ACTIVE")
+    mem_b2 = GroupMembership(workspace_id=ws1_id, group_id=group_b.id, user_id=student_b2.id, status="ACTIVE")
     enroll_b = WorkspaceGroup(workspace_id=ws1_id, group_id=group_b.id, enrolled_by=student_b1.id)
     db_session.add_all([mem_b1, mem_b2, enroll_b])
 

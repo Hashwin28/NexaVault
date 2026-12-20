@@ -78,12 +78,19 @@ def seed_results_env():
         WorkspaceStaff(workspace_id=ws_warn.id, user_id=staff_ws.id, role="owner"),
     ])
 
-    g1 = Group(name="Team Prime", code="PRIME1", created_by=stu_a.id)
+    from app.models.workspace import WorkspaceMembership
+
+    g1 = Group(workspace_id=ws.id, name="Team Prime", code="PRIME1", created_by=stu_a.id)
     db.add(g1)
     db.flush()
     db.add_all([
-        GroupMembership(group_id=g1.id, user_id=stu_a.id),
-        GroupMembership(group_id=g1.id, user_id=stu_b.id),
+        WorkspaceMembership(workspace_id=ws.id, user_id=stu_a.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=stu_b.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db.flush()
+    db.add_all([
+        GroupMembership(workspace_id=ws.id, group_id=g1.id, user_id=stu_a.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws.id, group_id=g1.id, user_id=stu_b.id, status="ACTIVE"),
     ])
     db.add(WorkspaceGroup(workspace_id=ws.id, group_id=g1.id, enrolled_by=stu_a.id))
 

@@ -17,7 +17,7 @@ from app.schemas.audit import (
     AuditFiltersResponse,
     AuditFilterOption,
 )
-from app.core.permissions import get_user_active_group
+from app.core.permissions import get_user_active_workspace_ids
 
 router = APIRouter(prefix="/audit", tags=["Administrative Activity Center"])
 
@@ -328,11 +328,7 @@ def get_audit_logs(
         )
     else:
         # Student user
-        active_group = get_user_active_group(db, current_user.id)
-        enrolled_ws_ids = []
-        if active_group:
-            enrs = db.query(WorkspaceGroup).filter(WorkspaceGroup.group_id == active_group.id).all()
-            enrolled_ws_ids = [e.workspace_id for e in enrs]
+        enrolled_ws_ids = get_user_active_workspace_ids(db, current_user.id)
 
         if workspace_id:
             if workspace_id not in enrolled_ws_ids:

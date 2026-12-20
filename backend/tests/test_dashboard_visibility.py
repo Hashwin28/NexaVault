@@ -83,21 +83,40 @@ def seed_data():
         WorkspaceStaff(workspace_id=ws_archived.id, user_id=staff_a.id, role="owner"),
     ])
 
-    grp1 = Group(name="Team Alpha", code="GRP-A1", created_by=student_1.id)
-    grp_other = Group(name="Team Other", code="GRP-O1", created_by=student_other.id)
-    db.add_all([grp1, grp_other])
+    from app.models.workspace import WorkspaceMembership
+
+    grp1 = Group(workspace_id=ws_a.id, name="Team Alpha", code="GRP-A1", created_by=student_1.id)
+    grp1_b = Group(workspace_id=ws_b.id, name="Team Alpha B", code="GRP-B1", created_by=student_1.id)
+    grp1_arch = Group(workspace_id=ws_archived.id, name="Team Alpha Arch", code="GRP-AR1", created_by=student_1.id)
+    grp_other = Group(workspace_id=ws_other.id, name="Team Other", code="GRP-O1", created_by=student_other.id)
+    db.add_all([grp1, grp1_b, grp1_arch, grp_other])
     db.flush()
 
     db.add_all([
-        GroupMembership(group_id=grp1.id, user_id=student_1.id),
-        GroupMembership(group_id=grp1.id, user_id=student_2.id),
-        GroupMembership(group_id=grp_other.id, user_id=student_other.id),
+        WorkspaceMembership(workspace_id=ws_a.id, user_id=student_1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_a.id, user_id=student_2.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_b.id, user_id=student_1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_b.id, user_id=student_2.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_archived.id, user_id=student_1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_archived.id, user_id=student_2.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_other.id, user_id=student_other.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db.flush()
+
+    db.add_all([
+        GroupMembership(workspace_id=ws_a.id, group_id=grp1.id, user_id=student_1.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_a.id, group_id=grp1.id, user_id=student_2.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_b.id, group_id=grp1_b.id, user_id=student_1.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_b.id, group_id=grp1_b.id, user_id=student_2.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_archived.id, group_id=grp1_arch.id, user_id=student_1.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_archived.id, group_id=grp1_arch.id, user_id=student_2.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_other.id, group_id=grp_other.id, user_id=student_other.id, status="ACTIVE"),
     ])
 
     db.add_all([
         WorkspaceGroup(workspace_id=ws_a.id, group_id=grp1.id, enrolled_by=student_1.id),
-        WorkspaceGroup(workspace_id=ws_b.id, group_id=grp1.id, enrolled_by=student_1.id),
-        WorkspaceGroup(workspace_id=ws_archived.id, group_id=grp1.id, enrolled_by=student_1.id),
+        WorkspaceGroup(workspace_id=ws_b.id, group_id=grp1_b.id, enrolled_by=student_1.id),
+        WorkspaceGroup(workspace_id=ws_archived.id, group_id=grp1_arch.id, enrolled_by=student_1.id),
         WorkspaceGroup(workspace_id=ws_other.id, group_id=grp_other.id, enrolled_by=student_other.id),
     ])
 

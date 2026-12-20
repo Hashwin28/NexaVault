@@ -166,8 +166,10 @@ def test_e2e_workflow_01_auth_group_lifecycle(e2e_env, db_session):
     token = login_resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
-    # 3. Create group
+    ws1 = e2e_env["ws1"]
+    # 3. Create group in ws1
     grp_resp = client.post("/api/v1/groups/", json={
+        "workspace_id": ws1.id,
         "name": f"Alpha Team {uid}",
         "code": f"ALPHA{uid[:3]}"
     }, headers=headers)
@@ -177,8 +179,9 @@ def test_e2e_workflow_01_auth_group_lifecycle(e2e_env, db_session):
     group_id = grp_data["id"]
     group_code = grp_data["code"]
 
-    # 4. Attempt to create another group while in one -> 400
+    # 4. Attempt to create another group in same workspace while in one -> 400
     grp_dup = client.post("/api/v1/groups/", json={
+        "workspace_id": ws1.id,
         "name": f"Duplicate Team {uid}"
     }, headers=headers)
     assert grp_dup.status_code == 400
@@ -203,21 +206,16 @@ def test_e2e_workflow_02_project_creation_and_github_sync(e2e_env, db_session):
     s3 = e2e_env["student3"]
     ws1 = e2e_env["ws1"]
 
-    # Student 3 creates solo group
+    # Student 3 creates solo group in ws1
     s3_headers = auth_headers(s3.email)
     solo_grp_resp = client.post("/api/v1/groups/", json={
+        "workspace_id": ws1.id,
         "name": f"Solo Team {uid}",
         "code": f"SOLO{uid[:3]}"
     }, headers=s3_headers)
     assert solo_grp_resp.status_code == 201
     solo_grp_id = solo_grp_resp.json()["id"]
 
-    # Enroll solo group into ws1
-    db_session.add(WorkspaceGroup(
-        workspace_id=ws1.id,
-        group_id=solo_grp_id,
-        enrolled_by=e2e_env["staff_lead"].id
-    ))
     db_session.commit()
 
     valid_abstract = " ".join(["distributed"] * 350)
@@ -277,13 +275,20 @@ def test_e2e_workflow_03_to_07_submissions_review_and_feedback(e2e_env, db_sessi
     s1 = e2e_env["student1"]
     s2 = e2e_env["student2"]
 
-    # Create team with S1 and S2
-    grp = Group(name=f"Workflow Team {uid}", code=f"WRK{uid[:3]}", created_by=s1.id, is_deleted=False)
+    from app.models.workspace import WorkspaceMembership
+
+    # Create team with S1 and S2 in ws1
+    grp = Group(workspace_id=ws1.id, name=f"Workflow Team {uid}", code=f"WRK{uid[:3]}", created_by=s1.id, is_deleted=False)
     db_session.add(grp)
     db_session.flush()
     db_session.add_all([
-        GroupMembership(group_id=grp.id, user_id=s1.id),
-        GroupMembership(group_id=grp.id, user_id=s2.id),
+        WorkspaceMembership(workspace_id=ws1.id, user_id=s1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws1.id, user_id=s2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db_session.flush()
+    db_session.add_all([
+        GroupMembership(workspace_id=ws1.id, group_id=grp.id, user_id=s1.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws1.id, group_id=grp.id, user_id=s2.id, status="ACTIVE"),
         WorkspaceGroup(workspace_id=ws1.id, group_id=grp.id, enrolled_by=staff_lead.id),
     ])
     proj = Project(
@@ -412,13 +417,20 @@ def test_e2e_workflow_08_to_10_results_publication_and_progress(e2e_env, db_sess
     s1 = e2e_env["student1"]
     s2 = e2e_env["student2"]
 
+    from app.models.workspace import WorkspaceMembership
+
     # Setup Group & Project
-    grp = Group(name=f"Results Team {uid}", code=f"RES{uid[:3]}", created_by=s1.id, is_deleted=False)
+    grp = Group(workspace_id=ws1.id, name=f"Results Team {uid}", code=f"RES{uid[:3]}", created_by=s1.id, is_deleted=False)
     db_session.add(grp)
     db_session.flush()
     db_session.add_all([
-        GroupMembership(group_id=grp.id, user_id=s1.id),
-        GroupMembership(group_id=grp.id, user_id=s2.id),
+        WorkspaceMembership(workspace_id=ws1.id, user_id=s1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws1.id, user_id=s2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db_session.flush()
+    db_session.add_all([
+        GroupMembership(workspace_id=ws1.id, group_id=grp.id, user_id=s1.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws1.id, group_id=grp.id, user_id=s2.id, status="ACTIVE"),
         WorkspaceGroup(workspace_id=ws1.id, group_id=grp.id, enrolled_by=staff_lead.id),
     ])
     proj = Project(workspace_id=ws1.id, group_id=grp.id, name=f"Blockchain VM {uid}", created_by=s1.id)
@@ -518,11 +530,15 @@ def test_e2e_workflow_11_notice_board(e2e_env, db_session):
     staff_headers = auth_headers(staff_lead.email)
     s1_headers = auth_headers(s1.email)
 
+    from app.models.workspace import WorkspaceMembership
+
     # Enroll s1 in ws1 via group
-    n_grp = Group(name=f"Notice Group {uid}", code=f"NOT{uid[:3]}", created_by=s1.id, is_deleted=False)
+    n_grp = Group(workspace_id=ws1.id, name=f"Notice Group {uid}", code=f"NOT{uid[:3]}", created_by=s1.id, is_deleted=False)
     db_session.add(n_grp)
     db_session.flush()
-    db_session.add(GroupMembership(group_id=n_grp.id, user_id=s1.id))
+    db_session.add(WorkspaceMembership(workspace_id=ws1.id, user_id=s1.id, role="STUDENT", status="ACTIVE"))
+    db_session.flush()
+    db_session.add(GroupMembership(workspace_id=ws1.id, group_id=n_grp.id, user_id=s1.id, status="ACTIVE"))
     db_session.add(WorkspaceGroup(workspace_id=ws1.id, group_id=n_grp.id, enrolled_by=staff_lead.id))
     db_session.commit()
 

@@ -76,7 +76,10 @@ def project_test_env(db_session: Session):
     ws_staff = WorkspaceStaff(workspace_id=ws.id, user_id=staff.id)
     db_session.add(ws_staff)
 
+    from app.models.workspace import WorkspaceMembership
+
     group = Group(
+        workspace_id=ws.id,
         name=f"Group Opt {ts[-4:]}",
         code=f"GOPT-{ts[-4:]}",
         created_by=students[0].id,
@@ -85,7 +88,11 @@ def project_test_env(db_session: Session):
     db_session.flush()
 
     for s in students:
-        gm = GroupMembership(group_id=group.id, user_id=s.id)
+        db_session.add(WorkspaceMembership(workspace_id=ws.id, user_id=s.id, role="STUDENT", status="ACTIVE"))
+    db_session.flush()
+
+    for s in students:
+        gm = GroupMembership(workspace_id=ws.id, group_id=group.id, user_id=s.id, status="ACTIVE")
         db_session.add(gm)
 
     enrollment = WorkspaceGroup(workspace_id=ws.id, group_id=group.id, enrolled_by=staff.id)

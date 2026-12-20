@@ -122,10 +122,11 @@ def create_workspace(db, ws_id, name, owner, department=None):
     return ws
 
 
-def create_group(db, name, creator):
+def create_group(db, name, creator, workspace_id="WS-DEFAULT"):
     import random, string
+    from app.models.workspace import WorkspaceMembership
     code = "GRP" + "".join(random.choices(string.ascii_uppercase, k=5))
-    grp = Group(name=name, code=code, created_by=creator.id, is_deleted=False)
+    grp = Group(workspace_id=workspace_id, name=name, code=code, created_by=creator.id, is_deleted=False)
     db.add(grp)
     db.commit()
     db.refresh(grp)
@@ -139,7 +140,16 @@ def enroll_group(db, ws_id, group, enrollee):
 
 
 def add_member(db, group, user):
-    gm = GroupMembership(group_id=group.id, user_id=user.id)
+    from app.models.workspace import WorkspaceMembership
+    existing_wm = (
+        db.query(WorkspaceMembership)
+        .filter(WorkspaceMembership.workspace_id == group.workspace_id, WorkspaceMembership.user_id == user.id)
+        .first()
+    )
+    if not existing_wm:
+        db.add(WorkspaceMembership(workspace_id=group.workspace_id, user_id=user.id, role="STUDENT", status="ACTIVE"))
+        db.flush()
+    gm = GroupMembership(workspace_id=group.workspace_id, group_id=group.id, user_id=user.id, status="ACTIVE")
     db.add(gm)
     db.commit()
 
@@ -282,7 +292,7 @@ class TestIDORPrevention:
         student_ai = create_user(db, "student_ai@test.edu", "pass", "student", "AI Student")
         admin_cs = create_user(db, "admin_cs@test.edu", "pass", "administrator", "CS Admin", department="CS")
         ws_ai = create_workspace(db, "AI505", "AI WS", staff_ai, department="AI")
-        grp = create_group(db, "AI Group", student_ai)
+        grp = create_group(db, "AI Group", student_ai, workspace_id="AI505")
         add_member(db, grp, student_ai)
         enroll_group(db, "AI505", grp, staff_ai)
         proj = create_project(db, "AI505", grp, student_ai)
@@ -412,7 +422,7 @@ class TestAccountStatus:
         student = create_user(db, "student@test.edu", "pass", "student", "Student", department="CS")
         admin = create_user(db, "admin@test.edu", "pass", "administrator", "Admin", department="CS")
         ws = create_workspace(db, "CS-ACC1", "WS", staff, department="CS")
-        grp = create_group(db, "Grp1", student)
+        grp = create_group(db, "Grp1", student, workspace_id="CS-ACC1")
         add_member(db, grp, student)
         enroll_group(db, "CS-ACC1", grp, staff)
 
@@ -439,7 +449,7 @@ class TestAccountStatus:
         student = create_user(db, "student@test.edu", "pass", "student", "Student", department="CS")
         admin = create_user(db, "admin@test.edu", "pass", "administrator", "Admin", department="CS")
         ws = create_workspace(db, "CS-DL1", "WS", staff, department="CS")
-        grp = create_group(db, "Grp2", student)
+        grp = create_group(db, "Grp2", student, workspace_id="CS-DL1")
         add_member(db, grp, student)
         enroll_group(db, "CS-DL1", grp, staff)
 
@@ -561,7 +571,7 @@ class TestAuditLogging:
         student = create_user(db, "student@test.edu", "pass", "student", "Student", department="CS")
         admin = create_user(db, "admin@test.edu", "pass", "administrator", "Admin", department="CS")
         ws = create_workspace(db, "CS-LOG3", "WS Log3", staff, department="CS")
-        grp = create_group(db, "GrpLog", student)
+        grp = create_group(db, "GrpLog", student, workspace_id="CS-LOG3")
         add_member(db, grp, student)
         enroll_group(db, "CS-LOG3", grp, staff)
 
@@ -636,7 +646,7 @@ class TestIDOR:
         student_ai = create_user(db, "student_ai@test.edu", "pass", "student", "AI Student")
         admin_cs = create_user(db, "admin_cs@test.edu", "pass", "administrator", "CS Admin", department="CS")
         ws_ai = create_workspace(db, "AI-PRJ1", "AI WS", staff_ai, department="AI")
-        grp = create_group(db, "AI Grp", student_ai)
+        grp = create_group(db, "AI Grp", student_ai, workspace_id="AI-PRJ1")
         add_member(db, grp, student_ai)
         enroll_group(db, "AI-PRJ1", grp, staff_ai)
         proj = create_project(db, "AI-PRJ1", grp, student_ai)

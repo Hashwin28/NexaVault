@@ -105,13 +105,21 @@ def setup_round_env(db_session: Session):
     staff_entry2 = WorkspaceStaff(workspace_id=ws2_id, user_id=staff.id, role="owner")
     db_session.add_all([staff_entry1, staff_entry2])
 
+    from app.models.workspace import WorkspaceMembership
+
     # 5. Group & Project in Workspace 1 (must have >= 2 members)
-    group = Group(name=f"Round Team {uid}", code=f"GRP-{uid}", created_by=student.id)
+    group = Group(workspace_id=ws1_id, name=f"Round Team {uid}", code=f"GRP-{uid}", created_by=student.id)
     db_session.add(group)
     db_session.flush()
 
-    gm1 = GroupMembership(group_id=group.id, user_id=student.id)
-    gm2 = GroupMembership(group_id=group.id, user_id=student2.id)
+    db_session.add_all([
+        WorkspaceMembership(workspace_id=ws1_id, user_id=student.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws1_id, user_id=student2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db_session.flush()
+
+    gm1 = GroupMembership(workspace_id=ws1_id, group_id=group.id, user_id=student.id, status="ACTIVE")
+    gm2 = GroupMembership(workspace_id=ws1_id, group_id=group.id, user_id=student2.id, status="ACTIVE")
     wg = WorkspaceGroup(workspace_id=ws1_id, group_id=group.id, enrolled_by=staff.id)
     project = Project(workspace_id=ws1_id, group_id=group.id, name=f"Project {uid}", description=f"Topic {uid}", created_by=student.id)
     db_session.add_all([gm1, gm2, wg, project])

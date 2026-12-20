@@ -71,14 +71,22 @@ def test_search_and_audit_role_isolation(db_session: Session):
     db_session.add(ws)
     db_session.commit()
 
-    # 3. Student 1 creates group and student 2 joins
+    from app.models.workspace import WorkspaceMembership
+
+    # 3. Student 1 creates group in ws and student 2 joins
     group_code = f"AUD{timestamp_str[-4:]}"
-    grp = Group(name=f"Alpha Group {timestamp_str}", code=group_code, created_by=s1.id, is_deleted=False)
+    grp = Group(workspace_id=ws.id, name=f"Alpha Group {timestamp_str}", code=group_code, created_by=s1.id, is_deleted=False)
     db_session.add(grp)
     db_session.flush()
 
-    m1 = GroupMembership(group_id=grp.id, user_id=s1.id)
-    m2 = GroupMembership(group_id=grp.id, user_id=s2.id)
+    db_session.add_all([
+        WorkspaceMembership(workspace_id=ws.id, user_id=s1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=s2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db_session.flush()
+
+    m1 = GroupMembership(workspace_id=ws.id, group_id=grp.id, user_id=s1.id, status="ACTIVE")
+    m2 = GroupMembership(workspace_id=ws.id, group_id=grp.id, user_id=s2.id, status="ACTIVE")
     db_session.add_all([m1, m2])
     db_session.commit()
 

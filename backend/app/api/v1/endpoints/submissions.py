@@ -192,10 +192,14 @@ def submit_round_deliverable(
             else (round_obj.due_date.astimezone(timezone.utc) if round_obj and round_obj.due_date else None)
         )
         is_late_val = (now > due_utc) if due_utc else False
-        # Snapshot current group members
+        # Snapshot current active group members in this workspace
         memberships = (
             db.query(GroupMembership)
-            .filter(GroupMembership.group_id == group.id)
+            .filter(
+                GroupMembership.group_id == group.id,
+                GroupMembership.workspace_id == project.workspace_id,
+                GroupMembership.status == "ACTIVE",
+            )
             .all()
         )
         roster_snapshot_val = [
@@ -358,7 +362,15 @@ def finalize_draft_submission(
     round_obj = submission.round
 
     # Freeze snapshot
-    memberships = db.query(GroupMembership).filter(GroupMembership.group_id == group.id).all()
+    memberships = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.group_id == group.id,
+            GroupMembership.workspace_id == group.workspace_id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .all()
+    )
     roster_snapshot_val = [
         {"user_id": m.user.id, "full_name": m.user.full_name, "email": m.user.email}
         for m in memberships if m.user

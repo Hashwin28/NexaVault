@@ -247,14 +247,22 @@ def test_workspace_and_project_isolation_and_platform_admin(client, db):
         WorkspaceStaff(workspace_id=ws_ece.id, user_id=staff_b.id, role="owner"),
     ])
 
-    grp1 = Group(name="Team Kestrel", code="KESTREL1", created_by=student_1.id)
-    grp2 = Group(name="Team Unenrolled", code="UNENR001", created_by=student_outsider.id)
+    from app.models.workspace import WorkspaceMembership
+
+    grp1 = Group(workspace_id=ws_cs.id, name="Team Kestrel", code="KESTREL1", created_by=student_1.id)
+    grp2 = Group(workspace_id=ws_ece.id, name="Team Unenrolled", code="UNENR001", created_by=student_outsider.id)
     db.add_all([grp1, grp2])
     db.flush()
 
     db.add_all([
-        GroupMembership(user_id=student_1.id, group_id=grp1.id),
-        GroupMembership(user_id=student_outsider.id, group_id=grp2.id),
+        WorkspaceMembership(workspace_id=ws_cs.id, user_id=student_1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_ece.id, user_id=student_outsider.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db.flush()
+
+    db.add_all([
+        GroupMembership(workspace_id=ws_cs.id, user_id=student_1.id, group_id=grp1.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_ece.id, user_id=student_outsider.id, group_id=grp2.id, status="ACTIVE"),
         WorkspaceGroup(workspace_id=ws_cs.id, group_id=grp1.id, enrolled_by=student_1.id),
         # Note: grp2 is NOT enrolled in ws_cs or ws_ece
     ])
@@ -403,10 +411,14 @@ def test_csv_formula_injection_sanitized(client, db):
     db.flush()
     db.add(WorkspaceStaff(workspace_id=ws.id, user_id=staff.id, role="owner"))
 
-    grp = Group(name="+TeamFormula", code="CSVFRM1", created_by=student.id)
+    from app.models.workspace import WorkspaceMembership
+
+    grp = Group(workspace_id=ws.id, name="+TeamFormula", code="CSVFRM1", created_by=student.id)
     db.add(grp)
     db.flush()
-    db.add(GroupMembership(user_id=student.id, group_id=grp.id))
+    db.add(WorkspaceMembership(workspace_id=ws.id, user_id=student.id, role="STUDENT", status="ACTIVE"))
+    db.flush()
+    db.add(GroupMembership(workspace_id=ws.id, user_id=student.id, group_id=grp.id, status="ACTIVE"))
     db.add(WorkspaceGroup(workspace_id=ws.id, group_id=grp.id, enrolled_by=student.id))
     db.commit()
 
@@ -518,11 +530,15 @@ def test_unenrolled_group_blocked_from_draft_thread_github_and_revoked_notice_im
     db.flush()
     db.add(WorkspaceStaff(workspace_id=ws.id, user_id=staff.id, role="owner"))
 
+    from app.models.workspace import WorkspaceMembership
+
     # Group exists & has student, project & draft submission exist, but WorkspaceGroup enrollment was removed
-    grp = Group(name="Detached Group", code="DETACH1", created_by=student.id)
+    grp = Group(workspace_id=ws.id, name="Detached Group", code="DETACH1", created_by=student.id)
     db.add(grp)
     db.flush()
-    db.add(GroupMembership(user_id=student.id, group_id=grp.id))
+    db.add(WorkspaceMembership(workspace_id=ws.id, user_id=student.id, role="STUDENT", status="ACTIVE"))
+    db.flush()
+    db.add(GroupMembership(workspace_id=ws.id, user_id=student.id, group_id=grp.id, status="ACTIVE"))
 
     proj = Project(name="Detached Project", workspace_id=ws.id, group_id=grp.id, created_by=student.id)
     db.add(proj)

@@ -125,15 +125,27 @@ def multi_workspace_env(db_session: Session):
     db_session.add_all([round_ws1_r1, round_ws1_r2, round_ws2_r1])
     db_session.flush()
 
-    # Group 1 (Alice & Bob) enrolled in both WS1 and WS2
-    group1 = Group(name=f"Team Algo {uid}", code=f"ALG{uid[:3]}", created_by=student_a.id, is_deleted=False)
-    db_session.add(group1)
+    from app.models.workspace import WorkspaceMembership
+
+    # Group 1 (Alice & Bob) in WS1 and Group 2 (Alice & Bob) in WS2 (Stage 3 workspace-scoped)
+    group1 = Group(workspace_id=ws1.id, name=f"Team Algo {uid}", code=f"ALG{uid[:3]}", created_by=student_a.id, is_deleted=False)
+    group2 = Group(workspace_id=ws2.id, name=f"Team Vision {uid}", code=f"VIS{uid[:3]}", created_by=student_a.id, is_deleted=False)
+    db_session.add_all([group1, group2])
     db_session.flush()
     db_session.add_all([
-        GroupMembership(group_id=group1.id, user_id=student_a.id),
-        GroupMembership(group_id=group1.id, user_id=student_b.id),
+        WorkspaceMembership(workspace_id=ws1.id, user_id=student_a.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws1.id, user_id=student_b.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws2.id, user_id=student_a.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws2.id, user_id=student_b.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db_session.flush()
+    db_session.add_all([
+        GroupMembership(workspace_id=ws1.id, group_id=group1.id, user_id=student_a.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws1.id, group_id=group1.id, user_id=student_b.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws2.id, group_id=group2.id, user_id=student_a.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws2.id, group_id=group2.id, user_id=student_b.id, status="ACTIVE"),
         WorkspaceGroup(workspace_id=ws1.id, group_id=group1.id, enrolled_by=staff.id),
-        WorkspaceGroup(workspace_id=ws2.id, group_id=group1.id, enrolled_by=staff.id),
+        WorkspaceGroup(workspace_id=ws2.id, group_id=group2.id, enrolled_by=staff.id),
     ])
 
     # Projects: Proj 1 in WS1, Proj 2 in WS2
@@ -146,7 +158,7 @@ def multi_workspace_env(db_session: Session):
     proj2 = Project(
         name=f"VisionNet Classifier {uid}",
         workspace_id=ws2.id,
-        group_id=group1.id,
+        group_id=group2.id,
         created_by=student_a.id,
     )
     db_session.add_all([proj1, proj2])

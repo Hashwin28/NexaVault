@@ -84,14 +84,22 @@ def _seed_groups(SessionLocal):
         db.flush()
         db.add(WorkspaceStaff(workspace_id=ws.id, user_id=faculty.id))
 
-        g1 = Group(name=f"Alpha {uid}", code=f"A{uid}", created_by=member_student.id)
-        g2 = Group(name=f"Beta {uid}", code=f"B{uid}", created_by=outsider_student.id)
+        from app.models.workspace import WorkspaceMembership
+
+        g1 = Group(workspace_id=ws.id, name=f"Alpha {uid}", code=f"A{uid}", created_by=member_student.id)
+        g2 = Group(workspace_id=ws.id, name=f"Beta {uid}", code=f"B{uid}", created_by=outsider_student.id)
         db.add_all([g1, g2])
         db.flush()
 
         db.add_all([
-            GroupMembership(group_id=g1.id, user_id=member_student.id),
-            GroupMembership(group_id=g2.id, user_id=outsider_student.id),
+            WorkspaceMembership(workspace_id=ws.id, user_id=member_student.id, role="STUDENT", status="ACTIVE"),
+            WorkspaceMembership(workspace_id=ws.id, user_id=outsider_student.id, role="STUDENT", status="ACTIVE"),
+        ])
+        db.flush()
+
+        db.add_all([
+            GroupMembership(workspace_id=ws.id, group_id=g1.id, user_id=member_student.id, status="ACTIVE"),
+            GroupMembership(workspace_id=ws.id, group_id=g2.id, user_id=outsider_student.id, status="ACTIVE"),
             WorkspaceGroup(workspace_id=ws.id, group_id=g1.id, enrolled_by=member_student.id),
             WorkspaceGroup(workspace_id=ws.id, group_id=g2.id, enrolled_by=outsider_student.id),
         ])

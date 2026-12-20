@@ -11,7 +11,12 @@ from app.models.group import Group, GroupMembership
 from app.models.project import Project
 from app.models.review import Submission, SubmissionVersion
 from app.schemas.search import SmartSearchResponse
-from app.core.permissions import get_user_active_group, get_admin_workspace_ids, is_platform_admin
+from app.core.permissions import (
+    get_user_active_groups,
+    get_user_active_workspace_ids,
+    get_admin_workspace_ids,
+    is_platform_admin,
+)
 
 router = APIRouter(prefix="/search", tags=["Smart Search"])
 
@@ -149,6 +154,8 @@ def smart_search(
             .join(WorkspaceGroup, WorkspaceGroup.group_id == Group.id)
             .filter(
                 WorkspaceGroup.workspace_id.in_(ws_ids),
+                GroupMembership.workspace_id.in_(ws_ids),
+                GroupMembership.status == "ACTIVE",
                 User.role.ilike("student"),
                 or_(
                     User.full_name.ilike(term, escape="\\"),
@@ -280,6 +287,8 @@ def smart_search(
             .join(GroupMembership, GroupMembership.user_id == User.id)
             .filter(
                 GroupMembership.group_id.in_(enrolled_group_ids),
+                GroupMembership.workspace_id.in_(ws_ids),
+                GroupMembership.status == "ACTIVE",
                 User.role == "student",
                 or_(
                     User.full_name.ilike(term, escape="\\"),
@@ -311,9 +320,12 @@ def smart_search(
             students=student_results,
         )
 
-    # Student Scoped Search
-    active_group = get_user_active_group(db, current_user.id)
-    if not active_group:
+    # Student Scoped Search across ALL active workspace memberships & workspace-scoped groups
+    enrolled_ws_ids = set(get_user_active_workspace_ids(db, current_user.id))
+    active_groups = get_user_active_groups(db, current_user.id)
+    active_group_ids = [g.id for g in active_groups]
+
+    if not enrolled_ws_ids and not active_group_ids:
         return SmartSearchResponse(
             query=q,
             workspaces=[],
@@ -322,9 +334,6 @@ def smart_search(
             submissions=[],
             students=[],
         )
-
-    enrollments = db.query(WorkspaceGroup).filter(WorkspaceGroup.group_id == active_group.id).all()
-    enrolled_ws_ids = {e.workspace_id for e in enrollments}
 
     # 1. Enrolled Workspaces matching query
     workspaces = (
@@ -339,22 +348,26 @@ def smart_search(
         )
         .limit(50)
         .all()
-    )
+    ) if enrolled_ws_ids else []
     ws_results = [
         {"id": w.id, "name": w.name, "description": w.description, "term": w.term}
         for w in workspaces
     ]
 
-    # 2. Current group matching query (name only, no code)
-    group_results = []
-    if q.strip().lower() in active_group.name.lower():
-        group_results.append({"id": active_group.id, "name": active_group.name})
+    # 2. Active groups across enrolled workspaces matching query (name only, no code)
+    q_lower = q.strip().lower()
+    group_results = [
+        {"id": g.id, "name": g.name, "workspace_id": g.workspace_id}
+        for g in active_groups
+        if q_lower in g.name.lower()
+    ]
 
-    # 3. Student's Projects
+    # 3. Student's Projects across all active groups/workspaces
     projects = (
         db.query(Project)
         .filter(
-            Project.group_id == active_group.id,
+            Project.group_id.in_(active_group_ids),
+            Project.workspace_id.in_(enrolled_ws_ids),
             or_(
                 Project.name.ilike(term, escape="\\"),
                 Project.description.ilike(term, escape="\\"),
@@ -362,20 +375,25 @@ def smart_search(
         )
         .limit(50)
         .all()
-    )
+    ) if (active_group_ids and enrolled_ws_ids) else []
     project_results = [
         {"id": p.id, "name": p.name, "description": p.description, "workspace_id": p.workspace_id}
         for p in projects
     ]
 
-    # 4. Student's Submissions
-    project_ids = {p.id for p in projects}
-    if project_ids:
+    # 4. Student's Submissions across all their projects
+    all_student_proj_ids = {
+        row[0]
+        for row in db.query(Project.id)
+        .filter(Project.group_id.in_(active_group_ids), Project.workspace_id.in_(enrolled_ws_ids))
+        .all()
+    } if (active_group_ids and enrolled_ws_ids) else set()
+    if all_student_proj_ids:
         versions = (
             db.query(SubmissionVersion)
             .join(Submission, SubmissionVersion.submission_id == Submission.id)
             .filter(
-                Submission.project_id.in_(project_ids),
+                Submission.project_id.in_(all_student_proj_ids),
                 or_(
                     SubmissionVersion.notes.ilike(term, escape="\\"),
                     SubmissionVersion.link.ilike(term, escape="\\"),

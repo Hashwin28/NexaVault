@@ -74,15 +74,24 @@ def seed_revision_env():
     db.flush()
     db.add(WorkspaceStaff(workspace_id=ws.id, user_id=staff_ws.id, role="owner"))
 
-    g1 = Group(name="Team Alpha", code="ALPHA1", created_by=stu1_a.id)
-    g2 = Group(name="Team Beta", code="BETA1", created_by=stu2.id)
+    from app.models.workspace import WorkspaceMembership
+
+    g1 = Group(workspace_id=ws.id, name="Team Alpha", code="ALPHA1", created_by=stu1_a.id)
+    g2 = Group(workspace_id=ws.id, name="Team Beta", code="BETA1", created_by=stu2.id)
     db.add_all([g1, g2])
     db.flush()
 
     db.add_all([
-        GroupMembership(group_id=g1.id, user_id=stu1_a.id),
-        GroupMembership(group_id=g1.id, user_id=stu1_b.id),
-        GroupMembership(group_id=g2.id, user_id=stu2.id),
+        WorkspaceMembership(workspace_id=ws.id, user_id=stu1_a.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=stu1_b.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=stu2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db.flush()
+
+    db.add_all([
+        GroupMembership(workspace_id=ws.id, group_id=g1.id, user_id=stu1_a.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws.id, group_id=g1.id, user_id=stu1_b.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws.id, group_id=g2.id, user_id=stu2.id, status="ACTIVE"),
     ])
     db.add_all([
         WorkspaceGroup(workspace_id=ws.id, group_id=g1.id, enrolled_by=stu1_a.id),

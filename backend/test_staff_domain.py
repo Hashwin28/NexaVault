@@ -144,12 +144,19 @@ def test_staff_domain_comprehensive(db_session: Session):
     # student s1 not enrolled yet, returns 404 or empty
     # Let's enroll student group first!
 
+    from app.models.workspace import WorkspaceMembership
+
     # 8. Setup Student Group & Project
-    group = Group(name=f"Group_{timestamp_str}", code=f"CODE{timestamp_str[-6:]}", created_by=s1.id)
+    group = Group(workspace_id=ws_id, name=f"Group_{timestamp_str}", code=f"CODE{timestamp_str[-6:]}", created_by=s1.id)
     db_session.add(group)
     db_session.flush()
-    db_session.add(GroupMembership(group_id=group.id, user_id=s1.id))
-    db_session.add(GroupMembership(group_id=group.id, user_id=s2.id))
+    db_session.add_all([
+        WorkspaceMembership(workspace_id=ws_id, user_id=s1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_id, user_id=s2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db_session.flush()
+    db_session.add(GroupMembership(workspace_id=ws_id, group_id=group.id, user_id=s1.id, status="ACTIVE"))
+    db_session.add(GroupMembership(workspace_id=ws_id, group_id=group.id, user_id=s2.id, status="ACTIVE"))
     db_session.add(WorkspaceGroup(workspace_id=ws_id, group_id=group.id, enrolled_by=s1.id))
     db_session.commit()
 
@@ -380,12 +387,17 @@ def test_audit_scalability_fixes(db_session: Session):
 
     # 3. Group Row Locking on Join
     # Create group with 5 members to verify max capacity boundary
+    from app.models.workspace import WorkspaceMembership
     student_creator = User(email=f"creator_{timestamp_str}@nexavault.edu", hashed_password=hash_password("password123"), full_name="Creator", role="student")
     db_session.add(student_creator)
-    db_session.commit()
+    db_session.flush()
+
+    ws_cap = Workspace(id=f"WS-CAP-{timestamp_str}", name="Cap Test WS", term="Fall 2026", owner_id=staff.id, is_open=True)
+    db_session.add(ws_cap)
+    db_session.flush()
 
     group_code = f"CAP{timestamp_str[-4:]}"
-    grp = Group(name="Capacity Test Group", code=group_code, created_by=student_creator.id)
+    grp = Group(workspace_id=ws_cap.id, name="Capacity Test Group", code=group_code, created_by=student_creator.id)
     db_session.add(grp)
     db_session.flush()
 
@@ -393,7 +405,9 @@ def test_audit_scalability_fixes(db_session: Session):
         st = User(email=f"mem{i}_{timestamp_str}@nexavault.edu", hashed_password=hash_password("password123"), full_name=f"Member {i}", role="student")
         db_session.add(st)
         db_session.flush()
-        db_session.add(GroupMembership(group_id=grp.id, user_id=st.id))
+        db_session.add(WorkspaceMembership(workspace_id=ws_cap.id, user_id=st.id, role="STUDENT", status="ACTIVE"))
+        db_session.flush()
+        db_session.add(GroupMembership(workspace_id=ws_cap.id, group_id=grp.id, user_id=st.id, status="ACTIVE"))
 
     db_session.commit()
 

@@ -1,47 +1,138 @@
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.models.user import User
 from app.models.group import Group, GroupMembership
-from app.models.workspace import Workspace, WorkspaceGroup, WorkspaceStaff
+from app.models.workspace import Workspace, WorkspaceGroup, WorkspaceMembership, WorkspaceStaff
 from app.models.project import Project, ProjectUpdate
 from app.models.review import ReviewRound
 
-def get_user_active_group(db: Session, user_id: int) -> Optional[Group]:
-    """Returns the single active group that the user currently belongs to, or None."""
+
+def has_active_workspace_membership(db: Session, user_id: int, workspace_id: str) -> bool:
+    """Checks whether the user holds an ACTIVE membership in the specified workspace."""
+    wm = (
+        db.query(WorkspaceMembership.id)
+        .filter(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == user_id,
+            WorkspaceMembership.status == "ACTIVE",
+        )
+        .first()
+    )
+    return wm is not None
+
+
+def get_user_active_workspace_ids(db: Session, user_id: int) -> List[str]:
+    """Returns all workspace IDs in which the user has an ACTIVE workspace membership."""
+    rows = (
+        db.query(WorkspaceMembership.workspace_id)
+        .filter(
+            WorkspaceMembership.user_id == user_id,
+            WorkspaceMembership.status == "ACTIVE",
+        )
+        .all()
+    )
+    return [row[0] for row in rows]
+
+
+def get_user_workspace_group(db: Session, user_id: int, workspace_id: str) -> Optional[Group]:
+    """Returns the user's single ACTIVE group within a specific workspace, or None."""
     membership = (
         db.query(GroupMembership)
         .join(Group, GroupMembership.group_id == Group.id)
-        .filter(GroupMembership.user_id == user_id, Group.is_deleted == False)
+        .join(
+            WorkspaceMembership,
+            (WorkspaceMembership.workspace_id == GroupMembership.workspace_id)
+            & (WorkspaceMembership.user_id == GroupMembership.user_id),
+        )
+        .filter(
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.user_id == user_id,
+            GroupMembership.status == "ACTIVE",
+            WorkspaceMembership.status == "ACTIVE",
+            Group.workspace_id == workspace_id,
+            Group.is_deleted == False,
+        )
         .first()
     )
     if membership:
         return membership.group
     return None
 
-def is_user_group_member(db: Session, user_id: int, group_id: int) -> bool:
-    """Checks whether the user is a current member of the specified group."""
-    membership = (
+
+def get_user_active_groups(db: Session, user_id: int) -> List[Group]:
+    """Returns all ACTIVE groups the user currently belongs to across all active workspaces."""
+    memberships = (
         db.query(GroupMembership)
         .join(Group, GroupMembership.group_id == Group.id)
+        .join(
+            WorkspaceMembership,
+            (WorkspaceMembership.workspace_id == GroupMembership.workspace_id)
+            & (WorkspaceMembership.user_id == GroupMembership.user_id),
+        )
+        .filter(
+            GroupMembership.user_id == user_id,
+            GroupMembership.status == "ACTIVE",
+            WorkspaceMembership.status == "ACTIVE",
+            Group.is_deleted == False,
+        )
+        .order_by(GroupMembership.joined_at.desc(), GroupMembership.id.desc())
+        .all()
+    )
+    return [m.group for m in memberships if m.group is not None]
+
+
+def get_user_active_group(
+    db: Session, user_id: int, workspace_id: Optional[str] = None
+) -> Optional[Group]:
+    """
+    Returns the user's active group in `workspace_id` when specified, or their most recent
+    active group across active workspaces when `workspace_id` is omitted.
+    """
+    if workspace_id:
+        return get_user_workspace_group(db, user_id, workspace_id)
+    groups = get_user_active_groups(db, user_id)
+    return groups[0] if groups else None
+
+
+def is_user_group_member(
+    db: Session, user_id: int, group_id: int, workspace_id: Optional[str] = None
+) -> bool:
+    """Checks whether the user holds an ACTIVE membership in the specified group and workspace."""
+    query = (
+        db.query(GroupMembership.id)
+        .join(Group, GroupMembership.group_id == Group.id)
+        .join(
+            WorkspaceMembership,
+            (WorkspaceMembership.workspace_id == GroupMembership.workspace_id)
+            & (WorkspaceMembership.user_id == GroupMembership.user_id),
+        )
         .filter(
             GroupMembership.user_id == user_id,
             GroupMembership.group_id == group_id,
-            Group.is_deleted == False
+            GroupMembership.status == "ACTIVE",
+            WorkspaceMembership.status == "ACTIVE",
+            Group.is_deleted == False,
         )
-        .first()
     )
-    return membership is not None
+    if workspace_id is not None:
+        query = query.filter(
+            GroupMembership.workspace_id == workspace_id,
+            Group.workspace_id == workspace_id,
+        )
+    return query.first() is not None
+
 
 def can_access_group(db: Session, user_id: int, group_id: int) -> bool:
-    """A student can only access details of their own active group."""
+    """A student can only access details of an active group they currently belong to."""
     return is_user_group_member(db, user_id, group_id)
+
 
 def can_access_workspace(db: Session, user_id: int, workspace_id: str) -> bool:
     """
-    A student can access a workspace if their active group is enrolled in it.
+    A student can access a workspace if they hold an ACTIVE WorkspaceMembership.
     A staff member can access if they are assigned staff or owner.
-    An administrator can access any workspace in their department.
+    An administrator can access per admin authorization scope.
     """
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -59,17 +150,8 @@ def can_access_workspace(db: Session, user_id: int, workspace_id: str) -> bool:
         workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
         return staff_entry is not None or (workspace is not None and workspace.owner_id == user_id)
 
-    # Student check: active group enrolled
-    user_group = get_user_active_group(db, user_id)
-    if not user_group:
-        return False
-
-    enrollment = (
-        db.query(WorkspaceGroup)
-        .filter(WorkspaceGroup.workspace_id == workspace_id, WorkspaceGroup.group_id == user_group.id)
-        .first()
-    )
-    return enrollment is not None
+    # Student check: active workspace membership
+    return has_active_workspace_membership(db, user_id, workspace_id)
 
 # ---------------------------------------------------------------------------
 # Administrator-specific permission helpers
@@ -151,10 +233,10 @@ def can_access_project(db: Session, user_id: int, project: Project) -> bool:
     if user.role.lower() in ["staff", "teacher"]:
         return can_access_workspace(db, user_id, project.workspace_id)
 
-    # Student must currently belong to project's group AND that group must be actively enrolled in project's workspace
-    if not is_user_group_member(db, user_id, project.group_id):
-        return False
+    # Student must currently hold an ACTIVE membership in project's group WITHIN project's workspace
     if not project.workspace_id or not project.group_id:
+        return False
+    if not is_user_group_member(db, user_id, project.group_id, workspace_id=project.workspace_id):
         return False
     enrolled = db.query(WorkspaceGroup).filter(
         WorkspaceGroup.workspace_id == project.workspace_id,
@@ -165,11 +247,12 @@ def can_access_project(db: Session, user_id: int, project: Project) -> bool:
 def can_create_project(db: Session, user_id: int, workspace_id: str) -> Tuple[bool, Optional[str], Optional[Group]]:
     """
     A student can create a project in a workspace if:
-    1. They belong to an active group.
-    2. The group has at least 2 members.
-    3. The group is actively enrolled in the workspace.
-    4. The group does NOT already have a project in this workspace.
-    5. The workspace is open and not archived.
+    1. They hold an ACTIVE membership in the workspace.
+    2. They belong to an active group within that workspace.
+    3. The group has at least 2 active members.
+    4. The group is enrolled in the workspace and owned by the workspace.
+    5. The group does NOT already have a project in this workspace.
+    6. The workspace is open and not archived.
     """
     workspace = db.query(Workspace).filter(Workspace.id == workspace_id).first()
     if not workspace:
@@ -178,11 +261,22 @@ def can_create_project(db: Session, user_id: int, workspace_id: str) -> Tuple[bo
     if workspace.is_archived or not workspace.is_open:
         return False, "Workspace is currently closed or archived.", None
 
-    group = get_user_active_group(db, user_id)
-    if not group:
-        return False, "You do not belong to an active group.", None
+    if not has_active_workspace_membership(db, user_id, workspace_id):
+        return False, "You are not an active member of this workspace.", None
 
-    member_count = db.query(GroupMembership).filter(GroupMembership.group_id == group.id).count()
+    group = get_user_workspace_group(db, user_id, workspace_id)
+    if not group:
+        return False, "You do not belong to an active group in this workspace.", None
+
+    member_count = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.group_id == group.id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .count()
+    )
     if member_count < 2:
         return False, "Your group must have at least 2 members to create a project.", group
 
@@ -191,7 +285,7 @@ def can_create_project(db: Session, user_id: int, workspace_id: str) -> Tuple[bo
         .filter(WorkspaceGroup.workspace_id == workspace_id, WorkspaceGroup.group_id == group.id)
         .first()
     )
-    if not enrollment:
+    if not enrollment and group.workspace_id != workspace_id:
         return False, "Your group is not enrolled in this workspace.", group
 
     existing_project = (
@@ -207,17 +301,31 @@ def can_create_project(db: Session, user_id: int, workspace_id: str) -> Tuple[bo
 def can_submit_to_round(db: Session, user_id: int, project: Project, round_id: int) -> Tuple[bool, Optional[str], Optional[Group]]:
     """
     A student can submit if:
-    1. They are a current member of the project's group.
+    1. They are a current ACTIVE member of the project's group in the project's workspace.
     2. The group has at least 2 active members.
     3. The workspace is active and not archived.
     4. The round is open.
     5. The group enrollment is active.
     """
-    if not is_user_group_member(db, user_id, project.group_id):
+    if not project.workspace_id or not project.group_id:
+        return False, "Project workspace or group association is invalid.", None
+
+    if not is_user_group_member(db, user_id, project.group_id, workspace_id=project.workspace_id):
         return False, "You are not a current member of this project's group.", None
 
-    group = db.query(Group).filter(Group.id == project.group_id).first()
-    member_count = db.query(GroupMembership).filter(GroupMembership.group_id == group.id).count()
+    group = db.query(Group).filter(Group.id == project.group_id, Group.workspace_id == project.workspace_id).first()
+    if not group:
+        return False, "Group does not belong to this workspace.", None
+
+    member_count = (
+        db.query(GroupMembership)
+        .filter(
+            GroupMembership.workspace_id == project.workspace_id,
+            GroupMembership.group_id == group.id,
+            GroupMembership.status == "ACTIVE",
+        )
+        .count()
+    )
     if member_count < 2:
         return False, "Your group must have at least 2 members to submit work.", group
 
@@ -231,7 +339,7 @@ def can_submit_to_round(db: Session, user_id: int, project: Project, round_id: i
         .filter(WorkspaceGroup.workspace_id == project.workspace_id, WorkspaceGroup.group_id == group.id)
         .first()
     )
-    if not enrollment:
+    if not enrollment and group.workspace_id != project.workspace_id:
         return False, "Your group is no longer enrolled in this workspace.", group
 
     # Check round

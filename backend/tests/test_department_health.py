@@ -80,17 +80,26 @@ def seed_health_env():
     db.add(WorkspaceStaff(workspace_id=ws_cs_1.id, user_id=staff_cs.id, role="owner"))
     db.add(WorkspaceStaff(workspace_id=ws_cs_2.id, user_id=staff_cs.id, role="owner"))
 
-    g1 = Group(name="Team Alpha", code="ALPHA1", created_by=stu_cs.id)
-    g2 = Group(name="Team Beta", code="BETA01", created_by=stu_cs_2.id)
-    g3 = Group(name="Team Gamma", code="GAMMA1", created_by=stu_cs_3.id)
-    g_ai = Group(name="Team Neural", code="NEUR01", created_by=stu_ai.id)
+    from app.models.workspace import WorkspaceMembership
+
+    g1 = Group(workspace_id=ws_cs_1.id, name="Team Alpha", code="ALPHA1", created_by=stu_cs.id)
+    g2 = Group(workspace_id=ws_cs_1.id, name="Team Beta", code="BETA01", created_by=stu_cs_2.id)
+    g3 = Group(workspace_id=ws_cs_2.id, name="Team Gamma", code="GAMMA1", created_by=stu_cs_3.id)
+    g_ai = Group(workspace_id=ws_ai_1.id, name="Team Neural", code="NEUR01", created_by=stu_ai.id)
     db.add_all([g1, g2, g3, g_ai])
     db.flush()
     db.add_all([
-        GroupMembership(group_id=g1.id, user_id=stu_cs.id),
-        GroupMembership(group_id=g2.id, user_id=stu_cs_2.id),
-        GroupMembership(group_id=g3.id, user_id=stu_cs_3.id),
-        GroupMembership(group_id=g_ai.id, user_id=stu_ai.id),
+        WorkspaceMembership(workspace_id=ws_cs_1.id, user_id=stu_cs.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_cs_1.id, user_id=stu_cs_2.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_cs_2.id, user_id=stu_cs_3.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_ai_1.id, user_id=stu_ai.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db.flush()
+    db.add_all([
+        GroupMembership(workspace_id=ws_cs_1.id, group_id=g1.id, user_id=stu_cs.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_cs_1.id, group_id=g2.id, user_id=stu_cs_2.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_cs_2.id, group_id=g3.id, user_id=stu_cs_3.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws_ai_1.id, group_id=g_ai.id, user_id=stu_ai.id, status="ACTIVE"),
         WorkspaceGroup(workspace_id=ws_cs_1.id, group_id=g1.id, enrolled_by=stu_cs.id),
         WorkspaceGroup(workspace_id=ws_cs_1.id, group_id=g2.id, enrolled_by=stu_cs_2.id),
         WorkspaceGroup(workspace_id=ws_cs_2.id, group_id=g3.id, enrolled_by=stu_cs_3.id),
@@ -208,8 +217,8 @@ def test_department_health_threshold_boundaries():
     ws = Workspace(id="WS-ECE-1", name="VLSI", term="Fall 2026", department="ECE", owner_id=staff.id, is_open=True)
     db.add(ws)
     db.flush()
-    g1 = Group(name="G-Inside", code="GIN1", created_by=stu.id)
-    g2 = Group(name="G-Outside", code="GOUT1", created_by=stu.id)
+    g1 = Group(workspace_id=ws.id, name="G-Inside", code="GIN1", created_by=stu.id)
+    g2 = Group(workspace_id=ws.id, name="G-Outside", code="GOUT1", created_by=stu.id)
     db.add_all([g1, g2])
     db.flush()
     db.add_all([
@@ -238,7 +247,7 @@ def test_department_health_threshold_boundaries():
     # s_out submitted 3.1 days ago -> delayed (>= 3 days), and let's check inactivity on a 3rd project with no submissions
     db.add(SubmissionVersion(submission_id=s_out.id, version_number=1, submitted_by=stu.id, status="SUBMITTED", submitted_at=now - timedelta(days=3, hours=3), created_at=now - timedelta(days=3, hours=3)))
 
-    g3 = Group(name="G-Inact", code="GINACT", created_by=stu.id)
+    g3 = Group(workspace_id=ws.id, name="G-Inact", code="GINACT", created_by=stu.id)
     db.add(g3)
     db.flush()
     db.add(WorkspaceGroup(workspace_id=ws.id, group_id=g3.id, enrolled_by=stu.id))
@@ -303,7 +312,7 @@ def test_department_health_empty_department_and_zero_denominators(seed_health_en
     ws_zero = Workspace(id="WS-BIO-0", name="Zero Rounds", term="Fall 2026", department="BIO", owner_id=seed_health_env["staff_cs"].id, is_open=True)
     db.add(ws_zero)
     db.flush()
-    g_bio = Group(name="Bio Team", code="BIO01", created_by=seed_health_env["stu_cs"].id)
+    g_bio = Group(workspace_id=ws_zero.id, name="Bio Team", code="BIO01", created_by=seed_health_env["stu_cs"].id)
     db.add(g_bio)
     db.flush()
     db.add(WorkspaceGroup(workspace_id=ws_zero.id, group_id=g_bio.id, enrolled_by=seed_health_env["stu_cs"].id))

@@ -58,17 +58,7 @@ export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = nu
     setLoading(true);
     setError(null);
     try {
-      // 1. Fetch Group
-      let myGroup = null;
-      try {
-        myGroup = await groupApi.getMyGroup();
-        setGroup(myGroup);
-      } catch (err) {
-        if (err.status !== 404) throw err;
-        setGroup(null);
-      }
-
-      // 2. Fetch Workspaces
+      // 1. Fetch Workspaces
       const wsList = await workspaceApi.getMyWorkspaces();
       setWorkspaces(wsList);
 
@@ -78,9 +68,21 @@ export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = nu
           wsList.find(w => w.has_project) ||
           wsList[0];
         setSelectedWorkspace(preferred);
+
+        // 2. Fetch Workspace-Scoped Group
+        try {
+          const myGroup = await groupApi.getMyGroup(preferred.id);
+          setGroup(myGroup);
+        } catch (err) {
+          if (err.status !== 404) throw err;
+          setGroup(null);
+        }
+
         if (preferred.has_project && preferred.project_id) {
           await loadProjectContext(preferred.id, preferred.project_id, initialRoundId);
         }
+      } else {
+        setGroup(null);
       }
     } catch (err) {
       setError(err.message || 'Failed to load submissions data');
@@ -129,6 +131,15 @@ export const SubmissionsView = ({ initialWorkspaceId = null, initialRoundId = nu
     setSubmissions([]);
     setRounds([]);
     setSelectedRoundId(null);
+
+    if (ws) {
+      try {
+        const wsGroup = await groupApi.getMyGroup(ws.id);
+        setGroup(wsGroup);
+      } catch (err) {
+        setGroup(null);
+      }
+    }
 
     if (ws && ws.has_project && ws.project_id) {
       await loadProjectContext(ws.id, ws.project_id);

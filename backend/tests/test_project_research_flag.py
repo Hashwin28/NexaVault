@@ -86,13 +86,18 @@ def _seed_projects(SessionLocal):
 
         db.add(WorkspaceStaff(workspace_id=ws.id, user_id=faculty.id))
 
-        g1 = Group(name=f"Group A {uid}", code=f"GA{uid}", created_by=student.id)
-        g2 = Group(name=f"Group B {uid}", code=f"GB{uid}", created_by=student.id)
-        g3 = Group(name=f"Group C {uid}", code=f"GC{uid}", created_by=student.id)
+        from app.models.workspace import WorkspaceMembership
+
+        g1 = Group(workspace_id=ws.id, name=f"Group A {uid}", code=f"GA{uid}", created_by=student.id)
+        g2 = Group(workspace_id=ws.id, name=f"Group B {uid}", code=f"GB{uid}", created_by=student.id)
+        g3 = Group(workspace_id=ws.id, name=f"Group C {uid}", code=f"GC{uid}", created_by=student.id)
         db.add_all([g1, g2, g3])
         db.flush()
 
-        db.add(GroupMembership(group_id=g1.id, user_id=student.id))
+        db.add(WorkspaceMembership(workspace_id=ws.id, user_id=student.id, role="STUDENT", status="ACTIVE"))
+        db.flush()
+
+        db.add(GroupMembership(workspace_id=ws.id, group_id=g1.id, user_id=student.id, status="ACTIVE"))
         db.add_all([
             WorkspaceGroup(workspace_id=ws.id, group_id=g1.id, enrolled_by=student.id),
             WorkspaceGroup(workspace_id=ws.id, group_id=g2.id, enrolled_by=student.id),

@@ -220,11 +220,15 @@ def build_workspace_results(
             )
         )
 
-    # 7. Group memberships & individual students
+    # 7. Group memberships & individual students (ACTIVE only)
     memberships = (
         db.query(GroupMembership)
         .options(joinedload(GroupMembership.user), joinedload(GroupMembership.group))
-        .filter(GroupMembership.group_id.in_(group_ids))
+        .filter(
+            GroupMembership.group_id.in_(group_ids),
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.status == "ACTIVE",
+        )
         .all()
     )
     # Order predictably by Group ID ASC, then Roll Number ASC

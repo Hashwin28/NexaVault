@@ -120,8 +120,11 @@ def setup_workflow_env(db_session: Session):
     db_session.add_all([round1, round2])
     db_session.flush()
 
+    from app.models.workspace import WorkspaceMembership
+
     # Group Alpha
     group_alpha = Group(
+        workspace_id=ws_id,
         name=f"Group Alpha {uid}",
         code=f"GA-{uid}",
         created_by=student1.id,
@@ -131,11 +134,19 @@ def setup_workflow_env(db_session: Session):
 
     # Group Beta
     group_beta = Group(
+        workspace_id=ws_id,
         name=f"Group Beta {uid}",
         code=f"GB-{uid}",
         created_by=student3.id,
     )
     db_session.add(group_beta)
+    db_session.flush()
+
+    db_session.add_all([
+        WorkspaceMembership(workspace_id=ws_id, user_id=student1.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_id, user_id=student2.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws_id, user_id=student3.id, role="STUDENT", status="ACTIVE"),
+    ])
     db_session.flush()
 
     # Enroll groups in workspace
@@ -144,9 +155,9 @@ def setup_workflow_env(db_session: Session):
     db_session.add_all([wg_alpha, wg_beta])
 
     # Memberships
-    m1 = GroupMembership(group_id=group_alpha.id, user_id=student1.id)
-    m2 = GroupMembership(group_id=group_alpha.id, user_id=student2.id)
-    m3 = GroupMembership(group_id=group_beta.id, user_id=student3.id)
+    m1 = GroupMembership(workspace_id=ws_id, group_id=group_alpha.id, user_id=student1.id, status="ACTIVE")
+    m2 = GroupMembership(workspace_id=ws_id, group_id=group_alpha.id, user_id=student2.id, status="ACTIVE")
+    m3 = GroupMembership(workspace_id=ws_id, group_id=group_beta.id, user_id=student3.id, status="ACTIVE")
     db_session.add_all([m1, m2, m3])
 
     # Projects

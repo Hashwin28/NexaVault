@@ -1,5 +1,5 @@
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Index, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from app.db.base import Base
 
@@ -18,8 +18,10 @@ class Workspace(Base):
 
     # Relationships
     owner = relationship("User", foreign_keys=[owner_id])
+    memberships = relationship("WorkspaceMembership", back_populates="workspace", cascade="all, delete-orphan")
     staff_members = relationship("WorkspaceStaff", back_populates="workspace", cascade="all, delete-orphan")
     staff_requests = relationship("WorkspaceStaffRequest", back_populates="workspace", cascade="all, delete-orphan")
+    owned_groups = relationship("Group", back_populates="workspace", cascade="all, delete-orphan")
     enrolled_groups = relationship("WorkspaceGroup", back_populates="workspace", cascade="all, delete-orphan")
     notices = relationship("WorkspaceNotice", back_populates="workspace", cascade="all, delete-orphan")
     review_rounds = relationship("ReviewRound", back_populates="workspace", cascade="all, delete-orphan", order_by="ReviewRound.order_index")
@@ -27,6 +29,31 @@ class Workspace(Base):
 
     def __repr__(self):
         return f"<Workspace id='{self.id}' name='{self.name}' is_open={self.is_open}>"
+
+
+class WorkspaceMembership(Base):
+    """Explicit user participation and lifecycle status within a single Workspace."""
+    __tablename__ = "workspace_memberships"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    workspace_id = Column(String(100), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    role = Column(String(50), default="STUDENT", server_default="STUDENT", nullable=False)  # "STUDENT" | "STAFF" | "WORKSPACE_AUTHORITY"
+    status = Column(String(32), default="ACTIVE", server_default="ACTIVE", nullable=False)  # "INVITED" | "ACTIVE" | "SUSPENDED" | "REMOVED" | "LEFT"
+    joined_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    workspace = relationship("Workspace", back_populates="memberships")
+    user = relationship("User", back_populates="workspace_memberships")
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "user_id", name="uq_workspace_membership_user"),
+        Index("ix_workspace_memberships_user_status", "user_id", "status"),
+    )
+
+    def __repr__(self):
+        return f"<WorkspaceMembership workspace_id='{self.workspace_id}' user_id={self.user_id} role={self.role} status={self.status}>"
 
 class WorkspaceStaff(Base):
     __tablename__ = "workspace_staff"

@@ -47,7 +47,11 @@ from app.schemas.result import (
     StudentResultDetailResponse,
     ResultHistoryItem,
 )
-from app.core.permissions import can_access_workspace, get_user_active_group
+from app.core.permissions import (
+    can_access_workspace,
+    get_user_active_groups,
+    get_user_workspace_group,
+)
 from app.services.audit_service import log_audit
 from app.core.cache import cache, invalidate_results, invalidate_workspace
 
@@ -170,7 +174,10 @@ def get_staff_results_overview(
     if all_group_ids:
         counts = (
             db.query(GroupMembership.group_id, func.count(GroupMembership.id))
-            .filter(GroupMembership.group_id.in_(list(all_group_ids)))
+            .filter(
+                GroupMembership.group_id.in_(list(all_group_ids)),
+                GroupMembership.status == "ACTIVE",
+            )
             .group_by(GroupMembership.group_id)
             .all()
         )
@@ -308,7 +315,11 @@ def get_round_group_results(
             db.query(GroupMembership)
             .join(User, GroupMembership.user_id == User.id)
             .options(joinedload(GroupMembership.user))
-            .filter(GroupMembership.group_id.in_(group_ids))
+            .filter(
+                GroupMembership.group_id.in_(group_ids),
+                GroupMembership.workspace_id == workspace_id,
+                GroupMembership.status == "ACTIVE",
+            )
             .order_by(
                 GroupMembership.group_id.asc(),
                 func.lower(func.coalesce(User.roll_number, User.email)).asc(),
@@ -664,12 +675,17 @@ def save_round_marks(
     )
     comp_by_id = {c.id: c for c in components}
 
-    # Map enrolled students -> group_id
+    # Map enrolled students -> group_id (ACTIVE memberships in this workspace)
     enrolled_members = (
         db.query(GroupMembership.user_id, GroupMembership.group_id)
         .join(Group, GroupMembership.group_id == Group.id)
         .join(WorkspaceGroup, WorkspaceGroup.group_id == Group.id)
-        .filter(WorkspaceGroup.workspace_id == workspace_id, Group.is_deleted == False)
+        .filter(
+            WorkspaceGroup.workspace_id == workspace_id,
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.status == "ACTIVE",
+            Group.is_deleted == False,
+        )
         .all()
     )
     group_by_student = {uid: gid for uid, gid in enrolled_members}
@@ -859,7 +875,12 @@ def import_round_marks_csv(
         .join(GroupMembership, GroupMembership.user_id == User.id)
         .join(Group, GroupMembership.group_id == Group.id)
         .join(WorkspaceGroup, WorkspaceGroup.group_id == Group.id)
-        .filter(WorkspaceGroup.workspace_id == workspace_id, Group.is_deleted == False)
+        .filter(
+            WorkspaceGroup.workspace_id == workspace_id,
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.status == "ACTIVE",
+            Group.is_deleted == False,
+        )
         .all()
     )
     user_by_roll = {(u.roll_number or "").strip().lower(): u for u in enrolled_users if u.roll_number}
@@ -959,13 +980,18 @@ def transition_round_lifecycle(
     now = datetime.now(timezone.utc)
 
     if action == "SUBMIT_REVIEW":
-        # Validate every enrolled student has valid, complete marks
+        # Validate every actively enrolled student has valid, complete marks
         enrolled_students = (
             db.query(User.id, User.full_name, User.roll_number, User.email)
             .join(GroupMembership, GroupMembership.user_id == User.id)
             .join(Group, GroupMembership.group_id == Group.id)
             .join(WorkspaceGroup, WorkspaceGroup.group_id == Group.id)
-            .filter(WorkspaceGroup.workspace_id == workspace_id, Group.is_deleted == False)
+            .filter(
+                WorkspaceGroup.workspace_id == workspace_id,
+                GroupMembership.workspace_id == workspace_id,
+                GroupMembership.status == "ACTIVE",
+                Group.is_deleted == False,
+            )
             .all()
         )
         if not enrolled_students:
@@ -1061,16 +1087,19 @@ def get_student_group_results(
 ) -> StudentGroupResultsResponse:
     """
     Returns published Workspace -> Evaluation Round -> Group -> Members -> Marks
-    strictly for the student's active group. Never exposes unpublished marks or other groups.
+    across ALL workspaces where the student has an active group.
+    Never exposes unpublished marks or other groups.
     """
-    active_group = get_user_active_group(db, student_id)
-    if not active_group:
+    active_groups = get_user_active_groups(db, student_id)
+    if not active_groups:
         return StudentGroupResultsResponse(academic_years=[], workspaces=[])
+
+    group_by_ws = {g.workspace_id: g for g in active_groups}
+    all_ws_ids = list(group_by_ws.keys())
 
     enrolled_ws = (
         db.query(Workspace)
-        .join(WorkspaceGroup, WorkspaceGroup.workspace_id == Workspace.id)
-        .filter(WorkspaceGroup.group_id == active_group.id)
+        .filter(Workspace.id.in_(all_ws_ids))
         .order_by(Workspace.term.desc(), Workspace.id.asc())
         .all()
     )
@@ -1082,24 +1111,38 @@ def get_student_group_results(
         return StudentGroupResultsResponse(academic_years=academic_years, workspaces=[])
 
     ws_ids = [ws.id for ws in enrolled_ws]
+    group_ids = [group_by_ws[ws.id].id for ws in enrolled_ws if ws.id in group_by_ws]
 
-    # Members of the student's active group ordered by ascending Roll Number
+    # Active members per group ordered by ascending Roll Number
     members = (
         db.query(GroupMembership)
         .join(User, GroupMembership.user_id == User.id)
         .options(joinedload(GroupMembership.user))
-        .filter(GroupMembership.group_id == active_group.id)
+        .filter(
+            GroupMembership.group_id.in_(group_ids),
+            GroupMembership.workspace_id.in_(ws_ids),
+            GroupMembership.status == "ACTIVE",
+        )
         .order_by(func.lower(func.coalesce(User.roll_number, User.email)).asc(), User.id.asc())
         .all()
     )
-    member_user_ids = [m.user_id for m in members]
+    members_by_group: Dict[int, List[GroupMembership]] = {}
+    member_user_ids_set = set()
+    for m in members:
+        members_by_group.setdefault(m.group_id, []).append(m)
+        member_user_ids_set.add(m.user_id)
+    member_user_ids = list(member_user_ids_set)
 
     projects = (
         db.query(Project)
-        .filter(Project.workspace_id.in_(ws_ids), Project.group_id == active_group.id)
+        .filter(Project.workspace_id.in_(ws_ids), Project.group_id.in_(group_ids))
         .all()
     )
-    project_by_ws = {p.workspace_id: p for p in projects}
+    project_by_ws = {}
+    for p in projects:
+        grp = group_by_ws.get(p.workspace_id)
+        if grp and grp.id == p.group_id:
+            project_by_ws[p.workspace_id] = p
 
     rounds = (
         db.query(ReviewRound)
@@ -1140,13 +1183,18 @@ def get_student_group_results(
 
     ws_sections: List[StudentGroupWorkspaceSection] = []
     for ws in enrolled_ws:
+        ws_group = group_by_ws.get(ws.id)
+        if not ws_group:
+            continue
+        ws_members = members_by_group.get(ws_group.id, [])
+        ws_member_ids = [m.user_id for m in ws_members]
         proj = project_by_ws.get(ws.id)
         proj_title = proj.name if proj else "Group Project"
         round_sections: List[StudentGroupRoundSection] = []
 
         for r in rounds_by_ws.get(ws.id, []):
             # Only expose rounds that have at least one released result for this group
-            has_released = any((r.id, uid) in entry_map for uid in member_user_ids)
+            has_released = any((r.id, uid) in entry_map for uid in ws_member_ids)
             if not has_released:
                 continue
 
@@ -1154,7 +1202,7 @@ def get_student_group_results(
             member_rows: List[StudentGroupMemberResultRow] = []
             latest_rel_at = None
 
-            for m in members:
+            for m in ws_members:
                 u = m.user
                 if not u:
                     continue
@@ -1189,9 +1237,9 @@ def get_student_group_results(
                         round_order=r.order_index,
                         max_score=max_score,
                         released_at=latest_rel_at,
-                        group_id=active_group.id,
-                        group_code=active_group.code,
-                        group_name=active_group.name,
+                        group_id=ws_group.id,
+                        group_code=ws_group.code,
+                        group_name=ws_group.name,
                         project_title=proj_title,
                         members=member_rows,
                     )
@@ -1236,12 +1284,23 @@ def get_student_result_detail(
             detail="Published result not found or access denied.",
         )
 
-    active_group = get_user_active_group(db, student_id)
-    if not active_group:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Active group membership required.")
-
     round_obj = entry.round
     ws = round_obj.workspace
+    active_group = get_user_workspace_group(db, student_id, ws.id)
+    if not active_group:
+        hist_gm = (
+            db.query(GroupMembership)
+            .options(joinedload(GroupMembership.group))
+            .filter(
+                GroupMembership.workspace_id == ws.id,
+                GroupMembership.user_id == student_id,
+            )
+            .order_by(GroupMembership.joined_at.desc(), GroupMembership.id.desc())
+            .first()
+        )
+        active_group = hist_gm.group if hist_gm else None
+    if not active_group:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Workspace group membership required.")
     user = entry.student
     max_score = float(round_obj.max_score)
     score_val = float(entry.score)

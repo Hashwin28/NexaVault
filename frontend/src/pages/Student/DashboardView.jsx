@@ -26,6 +26,7 @@ export const DashboardView = ({ onNavigate }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [group, setGroup] = useState(null);
+  const [groups, setGroups] = useState([]);
   const [workspaces, setWorkspaces] = useState([]);
   const [resultsSummary, setResultsSummary] = useState(null);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -38,17 +39,20 @@ export const DashboardView = ({ onNavigate }) => {
       setError(null);
 
       try {
-        const [groupRes, wsRes, resultsRes] = await Promise.allSettled([
-          groupApi.getMyGroup(),
+        const [groupsRes, wsRes, resultsRes] = await Promise.allSettled([
+          groupApi.getMyGroups(),
           workspaceApi.getMyWorkspaces(),
           resultApi.getMyResults(),
         ]);
 
         if (!isMounted) return;
 
-        if (groupRes.status === 'fulfilled') {
-          setGroup(groupRes.value);
+        if (groupsRes.status === 'fulfilled') {
+          const list = groupsRes.value || [];
+          setGroups(list);
+          setGroup(list[0] || null);
         } else {
+          setGroups([]);
           setGroup(null);
         }
 
@@ -142,10 +146,12 @@ export const DashboardView = ({ onNavigate }) => {
             <Users size={14} className="text-teal-400" />
           </div>
           <div className="text-2xl font-bold text-white font-sans">
-            {group ? group.name : 'No Active Group'}
+            {groups.length > 1 ? `${groups.length} Active Groups` : (group ? group.name : 'No Active Group')}
           </div>
           <p className="text-xs text-slate-400 font-sans">
-            {group ? `${group.member_count} of 5 members active` : 'Join or create a group to enroll'}
+            {groups.length > 1
+              ? `Across ${groups.length} workspaces`
+              : (group ? `${group.member_count} of 5 members active` : 'Join or create a group to enroll')}
           </p>
         </div>
 

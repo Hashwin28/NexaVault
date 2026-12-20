@@ -129,13 +129,17 @@ def setup_results_env(db_session: Session):
     db_session.add(round2)
     db_session.flush()
 
+    from app.models.workspace import WorkspaceMembership
+
     # 7. Groups
     group_alpha = Group(
+        workspace_id=ws.id,
         name="Alpha Devs",
         code=f"GRP-ALP-{uid[:4]}",
         created_by=student_a.id,
     )
     group_beta = Group(
+        workspace_id=ws.id,
         name="Beta Innovators",
         code=f"GRP-BET-{uid[:4]}",
         created_by=student_c.id,
@@ -144,14 +148,21 @@ def setup_results_env(db_session: Session):
     db_session.add(group_beta)
     db_session.flush()
 
+    db_session.add_all([
+        WorkspaceMembership(workspace_id=ws.id, user_id=student_a.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=student_b.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=student_c.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db_session.flush()
+
     # Enroll groups in workspace
     db_session.add(WorkspaceGroup(workspace_id=ws.id, group_id=group_alpha.id, enrolled_by=staff.id))
     db_session.add(WorkspaceGroup(workspace_id=ws.id, group_id=group_beta.id, enrolled_by=staff.id))
 
     # Add memberships
-    db_session.add(GroupMembership(group_id=group_alpha.id, user_id=student_a.id))
-    db_session.add(GroupMembership(group_id=group_alpha.id, user_id=student_b.id))
-    db_session.add(GroupMembership(group_id=group_beta.id, user_id=student_c.id))
+    db_session.add(GroupMembership(workspace_id=ws.id, group_id=group_alpha.id, user_id=student_a.id, status="ACTIVE"))
+    db_session.add(GroupMembership(workspace_id=ws.id, group_id=group_alpha.id, user_id=student_b.id, status="ACTIVE"))
+    db_session.add(GroupMembership(workspace_id=ws.id, group_id=group_beta.id, user_id=student_c.id, status="ACTIVE"))
 
     # 8. Projects
     project_alpha = Project(

@@ -77,12 +77,19 @@ def _seed_group_workspace(SessionLocal):
         db.flush()
         db.add(WorkspaceStaff(workspace_id=ws.id, user_id=faculty.id))
 
-        grp = Group(name=f"Team {uid}", code=f"TM{uid}", created_by=s1.id)
+        from app.models.workspace import WorkspaceMembership
+
+        grp = Group(workspace_id=ws.id, name=f"Team {uid}", code=f"TM{uid}", created_by=s1.id)
         db.add(grp)
         db.flush()
         db.add_all([
-            GroupMembership(group_id=grp.id, user_id=s1.id),
-            GroupMembership(group_id=grp.id, user_id=s2.id),
+            WorkspaceMembership(workspace_id=ws.id, user_id=s1.id, role="STUDENT", status="ACTIVE"),
+            WorkspaceMembership(workspace_id=ws.id, user_id=s2.id, role="STUDENT", status="ACTIVE"),
+        ])
+        db.flush()
+        db.add_all([
+            GroupMembership(workspace_id=ws.id, group_id=grp.id, user_id=s1.id, status="ACTIVE"),
+            GroupMembership(workspace_id=ws.id, group_id=grp.id, user_id=s2.id, status="ACTIVE"),
             WorkspaceGroup(workspace_id=ws.id, group_id=grp.id, enrolled_by=s1.id),
         ])
         db.commit()

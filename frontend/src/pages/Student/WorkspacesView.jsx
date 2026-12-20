@@ -399,6 +399,12 @@ export const WorkspacesView = ({ onNavigate, onSelectProject, selectedWorkspaceI
                   <span>{ws.review_rounds?.length || 0} Rounds</span>
                   <span>•</span>
                   <span>{ws.notices?.length || 0} Notices</span>
+                  {ws.group_name && (
+                    <>
+                      <span>•</span>
+                      <span className="text-teal-400">{ws.group_name}</span>
+                    </>
+                  )}
                 </div>
                 <span className="text-teal-400 font-sans group-hover:underline">
                   View Workspace →

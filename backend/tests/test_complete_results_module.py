@@ -96,9 +96,19 @@ def results_env(db_session: Session):
     db_session.flush()
     db_session.add(WorkspaceStaff(workspace_id=ws.id, user_id=staff.id, role="owner"))
 
-    g1 = Group(name="Team Kestrel", code=f"GRP1-{uid}", created_by=s_g1_a.id)
-    g2 = Group(name="Team Quorum", code=f"GRP2-{uid}", created_by=s_g2_a.id)
+    from app.models.workspace import WorkspaceMembership
+
+    g1 = Group(workspace_id=ws.id, name="Team Kestrel", code=f"GRP1-{uid}", created_by=s_g1_a.id)
+    g2 = Group(workspace_id=ws.id, name="Team Quorum", code=f"GRP2-{uid}", created_by=s_g2_a.id)
     db_session.add_all([g1, g2])
+    db_session.flush()
+
+    db_session.add_all([
+        WorkspaceMembership(workspace_id=ws.id, user_id=s_g1_b.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=s_g1_a.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=s_g2_b.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=s_g2_a.id, role="STUDENT", status="ACTIVE"),
+    ])
     db_session.flush()
 
     # Enroll Group 2 BEFORE Group 1 in WorkspaceGroup to verify Group.id ASC ordering!
@@ -106,10 +116,10 @@ def results_env(db_session: Session):
     db_session.add(WorkspaceGroup(workspace_id=ws.id, group_id=g1.id, enrolled_by=s_g1_a.id))
 
     db_session.add_all([
-        GroupMembership(group_id=g1.id, user_id=s_g1_b.id),
-        GroupMembership(group_id=g1.id, user_id=s_g1_a.id),
-        GroupMembership(group_id=g2.id, user_id=s_g2_b.id),
-        GroupMembership(group_id=g2.id, user_id=s_g2_a.id),
+        GroupMembership(workspace_id=ws.id, group_id=g1.id, user_id=s_g1_b.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws.id, group_id=g1.id, user_id=s_g1_a.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws.id, group_id=g2.id, user_id=s_g2_b.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws.id, group_id=g2.id, user_id=s_g2_a.id, status="ACTIVE"),
     ])
 
     p1 = Project(name="Raft Consensus", workspace_id=ws.id, group_id=g1.id, created_by=s_g1_a.id)

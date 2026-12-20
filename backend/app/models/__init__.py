@@ -1,7 +1,7 @@
 from app.db.base import Base
 from app.models.user import User, RefreshToken, EmailToken
 from app.models.group import Group, GroupMembership, GroupAnnouncement
-from app.models.workspace import Workspace, WorkspaceStaff, WorkspaceStaffRequest, WorkspaceGroup, WorkspaceNotice
+from app.models.workspace import Workspace, WorkspaceMembership, WorkspaceStaff, WorkspaceStaffRequest, WorkspaceGroup, WorkspaceNotice
 from app.models.project import Project, ProjectUpdate, UpdateComment
 from app.models.review import ReviewRound, Submission, SubmissionVersion, Review, ResultEntry, ResultCorrection
 from app.models.github import GithubLink, GithubCommit, GithubContributorMapping, GithubWebhookDelivery
@@ -17,6 +17,7 @@ __all__ = [
     "GroupMembership",
     "GroupAnnouncement",
     "Workspace",
+    "WorkspaceMembership",
     "WorkspaceStaff",
     "WorkspaceStaffRequest",
     "WorkspaceGroup",

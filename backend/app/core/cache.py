@@ -301,8 +301,8 @@ cache = InMemoryCache(
 def key_ws_list_staff(user_id: int) -> str:
     return f"ws:list:staff:u{user_id}"
 
-def key_ws_list_student(user_id: int, group_id: Optional[int]) -> str:
-    gid = group_id if group_id is not None else "none"
+def key_ws_list_student(user_id: int, group_id: Optional[int] = None) -> str:
+    gid = group_id if group_id is not None else "multi"
     return f"ws:list:student:u{user_id}:g{gid}"
 
 def key_ws_detail_staff(workspace_id: str, user_id: int) -> str:
@@ -327,7 +327,9 @@ def key_ws_notices(workspace_id: str) -> str:
 def key_group_detail(group_id: int) -> str:
     return f"group:detail:g{group_id}"
 
-def key_group_me(user_id: int) -> str:
+def key_group_me(user_id: int, workspace_id: Optional[str] = None) -> str:
+    if workspace_id:
+        return f"group:me:u{user_id}:w{workspace_id}"
     return f"group:me:u{user_id}"
 
 def key_project_detail(project_id: int) -> str:

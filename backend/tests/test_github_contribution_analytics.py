@@ -193,13 +193,21 @@ def analytics_env(db):
     db.add(WorkspaceStaff(workspace_id=ws1.id, user_id=staff1.id, role="owner"))
     db.add(WorkspaceStaff(workspace_id=ws2.id, user_id=staff_other.id, role="owner"))
 
-    group = Group(name="Team Quantum", code=f"TQ{uid}", created_by=alice.id, is_deleted=False)
+    from app.models.workspace import WorkspaceMembership
+
+    group = Group(workspace_id=ws1.id, name="Team Quantum", code=f"TQ{uid}", created_by=alice.id, is_deleted=False)
     db.add(group)
     db.flush()
 
     db.add_all([
-        GroupMembership(group_id=group.id, user_id=alice.id),
-        GroupMembership(group_id=group.id, user_id=bob.id),
+        WorkspaceMembership(workspace_id=ws1.id, user_id=alice.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws1.id, user_id=bob.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db.flush()
+
+    db.add_all([
+        GroupMembership(workspace_id=ws1.id, group_id=group.id, user_id=alice.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws1.id, group_id=group.id, user_id=bob.id, status="ACTIVE"),
         WorkspaceGroup(workspace_id=ws1.id, group_id=group.id, enrolled_by=staff1.id),
     ])
 

@@ -611,7 +611,11 @@ def _resolve_project_team_members(db: Session, project: Project) -> List[User]:
     memberships = (
         db.query(GroupMembership)
         .options(joinedload(GroupMembership.user))
-        .filter(GroupMembership.group_id == project.group_id)
+        .filter(
+            GroupMembership.group_id == project.group_id,
+            GroupMembership.workspace_id == project.workspace_id,
+            GroupMembership.status == "ACTIVE",
+        )
         .order_by(GroupMembership.joined_at.asc())
         .all()
     )

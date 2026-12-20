@@ -166,12 +166,49 @@ class WorkspaceStudentResponse(BaseModel):
     is_open: bool
     created_at: datetime
     enrolled_at: Optional[datetime] = None
+    membership_status: Optional[str] = "ACTIVE"
+    group_id: Optional[int] = None
+    group_name: Optional[str] = None
+    group_code: Optional[str] = None
     has_project: bool = False
     project_id: Optional[int] = None
     notices: List[WorkspaceNoticeResponse] = []
     review_rounds: List[ReviewRoundResponse] = []
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class WorkspaceMemberResponse(BaseModel):
+    id: int
+    workspace_id: str
+    user_id: int
+    full_name: str
+    email: str
+    roll_number: Optional[str] = None
+    role: str
+    status: str
+    joined_at: datetime
+    updated_at: Optional[datetime] = None
+    revoked_at: Optional[datetime] = None
+    group_id: Optional[int] = None
+    group_name: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class WorkspaceMemberAddRequest(BaseModel):
+    user_id: Optional[int] = None
+    email: Optional[str] = Field(None, max_length=255)
+    role: str = Field("STUDENT", max_length=20)
+    status: str = Field("ACTIVE", max_length=20)
+
+
+class WorkspaceMemberStatusUpdate(BaseModel):
+    status: str = Field(..., max_length=20)
+
+
+class GroupAssignMemberRequest(BaseModel):
+    user_id: int
 
 
 class DashboardDeadlineItem(BaseModel):

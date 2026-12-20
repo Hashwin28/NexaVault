@@ -72,10 +72,20 @@ def test_full_six_feature_cross_portal_e2e_flow(monkeypatch):
     db.flush()
     db.add(WorkspaceStaff(workspace_id=ws.id, user_id=staff.id, role="owner"))
 
-    group = Group(name="Team E2E", code="E2E001", created_by=student.id)
+    from app.models.workspace import WorkspaceMembership
+
+    group = Group(workspace_id=ws.id, name="Team E2E", code="E2E001", created_by=student.id)
     db.add(group)
     db.flush()
-    db.add_all([GroupMembership(group_id=group.id, user_id=student.id), GroupMembership(group_id=group.id, user_id=student2.id)])
+    db.add_all([
+        WorkspaceMembership(workspace_id=ws.id, user_id=student.id, role="STUDENT", status="ACTIVE"),
+        WorkspaceMembership(workspace_id=ws.id, user_id=student2.id, role="STUDENT", status="ACTIVE"),
+    ])
+    db.flush()
+    db.add_all([
+        GroupMembership(workspace_id=ws.id, group_id=group.id, user_id=student.id, status="ACTIVE"),
+        GroupMembership(workspace_id=ws.id, group_id=group.id, user_id=student2.id, status="ACTIVE"),
+    ])
     db.add(WorkspaceGroup(workspace_id=ws.id, group_id=group.id, enrolled_by=student.id))
 
     project = Project(workspace_id=ws.id, group_id=group.id, name="NexaVault E2E", created_by=student.id)

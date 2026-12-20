@@ -339,9 +339,17 @@ def evaluate_submission(
         roster = version.roster_snapshot or []
         roster_user_ids = {item.get("id") or item.get("user_id") for item in roster if item.get("id") or item.get("user_id")}
         
-        # If roster empty, fallback to project members
+        # If roster empty, fallback to active project members in this workspace
         if not roster_user_ids:
-            memberships = db.query(GroupMembership).filter(GroupMembership.group_id == proj.group_id).all()
+            memberships = (
+                db.query(GroupMembership)
+                .filter(
+                    GroupMembership.group_id == proj.group_id,
+                    GroupMembership.workspace_id == proj.workspace_id,
+                    GroupMembership.status == "ACTIVE",
+                )
+                .all()
+            )
             roster_user_ids = {m.user_id for m in memberships}
 
         scores_input = payload.student_scores or []
