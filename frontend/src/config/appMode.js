@@ -1,13 +1,14 @@
 /**
  * Centralized Application Mode Configuration.
  *
- * Defaults to Building Mode enabled so no login, registration, or dashboard
- * routes are accessible until VITE_BUILDING_MODE is explicitly set to "false".
+ * Defaults to normal application mode (Building Mode disabled).
+ * Set VITE_BUILDING_MODE=true to enable the Building Mode landing page.
  */
 export function isBuildingMode() {
   const raw = import.meta.env.VITE_BUILDING_MODE;
   if (raw === undefined || raw === null || String(raw).trim() === '') {
-    return true;
+    return false;
   }
-  return String(raw).trim().toLowerCase() !== 'false';
+  const normalized = String(raw).trim().toLowerCase();
+  return normalized === 'true' || normalized === '1' || normalized === 'yes';
 }

@@ -32,7 +32,7 @@ vi.mock('../../Admin/AdminDashboard', () => ({
 describe('Global Building Mode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.stubEnv('VITE_BUILDING_MODE', '');
+    vi.stubEnv('VITE_BUILDING_MODE', 'true');
     localStorage.clear();
     window.history.replaceState(null, '', '/');
   });

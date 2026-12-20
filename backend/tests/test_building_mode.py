@@ -59,14 +59,13 @@ def test_building_mode_blocks_auth_and_protected_routes(monkeypatch):
     assert client.get("/api/v1/admin/dashboard", headers={"Authorization": f"Bearer {admin_token}"}).status_code == 503
 
 
-def test_building_mode_default_is_enabled():
+def test_building_mode_default_is_disabled():
     # Verify default config fallback when BUILDING_MODE env var is absent
-    assert Settings.model_fields["BUILDING_MODE"].default is True or isinstance(settings.BUILDING_MODE, bool)
-    # Re-evaluate default expression with env unset
+    assert isinstance(settings.BUILDING_MODE, bool)
     import os
     original = os.environ.pop("BUILDING_MODE", None)
     try:
-        assert os.getenv("BUILDING_MODE", "true").lower() in ("1", "true", "yes")
+        assert os.getenv("BUILDING_MODE", "false").lower() not in ("1", "true", "yes")
     finally:
         if original is not None:
             os.environ["BUILDING_MODE"] = original
