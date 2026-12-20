@@ -5,49 +5,92 @@
 @layer base {
   :root {
     color-scheme: light;
-    --bg-primary: #FAF9F6;
+    --bg-primary: #F7F6F2;
+    --bg-sidebar: #F2F0EB;
     --bg-surface: #FFFFFF;
-    --bg-subtle: #F3F1EC;
-    --border-hairline: #E6E3DC;
-    --text-primary: #18181B;
-    --text-secondary: #57534E;
-    --text-muted: #78716C;
-    --accent: #B45309;
-    --accent-hover: #92400E;
-    --accent-ring: rgba(180, 83, 9, 0.25);
+    --bg-subtle: #EFECE6;
+    --border-hairline: #E0DDD5;
+    --text-primary: #181A19;
+    --text-secondary: #4E5250;
+    --text-muted: #525553;
+    --text-on-dark-primary: #F5F4F0;
+    --text-on-dark-secondary: #D4D2CC;
+    --text-on-dark-muted: #A6ACA8;
+    --accent: #175E4F;
+    --accent-hover: #1B6B5A;
+    --accent-cta: #245C4F;
+    --accent-cta-hover: #1B4A3F;
+    --accent-subtle: #DCECE7;
+    --accent-subtle-ink: #163D34;
+    --accent-border: rgba(23, 94, 79, 0.28);
+    --accent-ring: rgba(23, 94, 79, 0.24);
 
-    --font-sans: 'Instrument Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-display: 'Instrument Serif', 'Newsreader', Georgia, serif;
-    --font-mono: 'Space Mono', ui-monospace, SFMono-Regular, monospace;
+    --chart-grid: #E0DDD5;
+    --chart-axis: #9CA3AF;
+    --chart-text: #181A19;
+    --chart-text-muted: #4E5250;
+    --chart-hover-bg: rgba(23, 94, 79, 0.06);
+    --chart-hover-stroke: #175E4F;
+
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
 
   .dark {
     color-scheme: dark;
-    --bg-primary: #111110;
-    --bg-surface: #191817;
-    --bg-subtle: #232220;
-    --border-hairline: #2E2C29;
-    --text-primary: #F5F4F0;
-    --text-secondary: #A8A29E;
-    --text-muted: #78716C;
-    --accent: #F59E0B;
-    --accent-hover: #FBBF24;
-    --accent-ring: rgba(245, 158, 11, 0.28);
+    --bg-primary: #0B0F12;
+    --bg-sidebar: #0E1317;
+    --bg-surface: #12181D;
+    --bg-subtle: #182026;
+    --border-hairline: #222C35;
+    --text-primary: #E6EAEF;
+    --text-secondary: #9CA8B4;
+    --text-muted: #7D8B97;
+    --text-on-dark-primary: #F5F4F0;
+    --text-on-dark-secondary: #D4D2CC;
+    --text-on-dark-muted: #A6ACA8;
+    --accent: #14B8A6;
+    --accent-hover: #2DD4BF;
+    --accent-cta: #14B8A6;
+    --accent-cta-hover: #2DD4BF;
+    --accent-subtle: rgba(20, 184, 166, 0.12);
+    --accent-subtle-ink: #2DD4BF;
+    --accent-border: rgba(20, 184, 166, 0.26);
+    --accent-ring: rgba(20, 184, 166, 0.28);
+
+    --chart-grid: #1B262E;
+    --chart-axis: #334155;
+    --chart-text: #CBD5E1;
+    --chart-text-muted: #9CA8B4;
+    --chart-hover-bg: rgba(255, 255, 255, 0.03);
+    --chart-hover-stroke: #E6EAEF;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   body {
     background-color: var(--bg-primary);
     color: var(--text-primary);
     font-family: var(--font-sans);
+    font-size: 0.875rem;
     line-height: 1.5;
     font-style: normal;
   }
 
-  h1, h2, h3, .font-display {
-    font-family: var(--font-display);
-    font-weight: 400;
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-sans);
     letter-spacing: -0.02em;
-    line-height: 1.2;
+    line-height: 1.25;
+  }
+
+  button, input, select, textarea {
+    font-family: inherit;
   }
 }
 
@@ -60,25 +103,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Warm Light-mode semantic compatibility for legacy dark-only surface/text utilities */
-:root:not(.dark) .bg-\[\#080C0E\] { background-color: #FAF9F6 !important; }
-:root:not(.dark) .bg-\[\#0B0F12\] { background-color: #F3F1EC !important; }
-:root:not(.dark) .bg-\[\#11181C\] { background-color: #FFFFFF !important; }
-:root:not(.dark) .bg-\[\#162026\],
-:root:not(.dark) .bg-\[\#161F26\] { background-color: #F3F1EC !important; }
-:root:not(.dark) .border-\[\#1B262E\] { border-color: #E6E3DC !important; }
-:root:not(.dark) .text-slate-100,
-:root:not(.dark) .text-slate-200 { color: #18181B !important; }
-:root:not(.dark) .text-slate-300,
-:root:not(.dark) .text-slate-400 { color: #57534E !important; }
-:root:not(.dark) .text-slate-500 { color: #78716C !important; }
-
 /* Subtle engineering grid background */
 .vault-grid-bg {
   background-size: 32px 32px;
   background-image:
-    linear-gradient(to right, rgba(120, 113, 108, 0.06) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(120, 113, 108, 0.06) 1px, transparent 1px);
+    linear-gradient(to right, rgba(87, 89, 88, 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(87, 89, 88, 0.07) 1px, transparent 1px);
 }
 
 /* Clean minimal scrollbar */
@@ -97,14 +127,143 @@
   background: var(--text-muted);
 }
 
-/* Additional Light-mode WCAG AA+ overrides for legacy hardcoded dark-theme classes */
-:root:not(.dark) .text-white { color: #18181B !important; }
+/* ==========================================================================
+   Light-mode semantic compatibility for legacy dark-first utility classes
+   ========================================================================== */
+:root:not(.dark) .bg-\[\#080C0E\],
+:root:not(.dark) .bg-\[\#0A1014\] { background-color: var(--bg-primary) !important; }
+:root:not(.dark) .bg-\[\#0B0F12\],
+:root:not(.dark) .bg-\[\#0B0F12\]\/95 { background-color: var(--bg-sidebar) !important; }
+:root:not(.dark) .bg-\[\#0E1317\],
+:root:not(.dark) .bg-\[\#0E1418\],
+:root:not(.dark) .bg-\[\#0F1418\],
+:root:not(.dark) .bg-\[\#10171B\] { background-color: #EAE7DF !important; }
+:root:not(.dark) .bg-\[\#11181C\],
+:root:not(.dark) .bg-\[\#11181C\]\/70,
+:root:not(.dark) .bg-\[\#11181C\]\/80 { background-color: var(--bg-surface) !important; }
+:root:not(.dark) .bg-\[\#162026\],
+:root:not(.dark) .bg-\[\#161F26\],
+:root:not(.dark) .bg-\[\#1E2B33\],
+:root:not(.dark) .bg-\[\#1E2B35\],
+:root:not(.dark) .bg-\[\#1f2c35\],
+:root:not(.dark) .bg-\[\#24333E\] { background-color: var(--bg-subtle) !important; }
+:root:not(.dark) .bg-\[\#1B262E\] { background-color: #E4E1D9 !important; }
+:root:not(.dark) .bg-slate-800,
+:root:not(.dark) .bg-slate-800\/80,
+:root:not(.dark) .bg-slate-800\/60,
+:root:not(.dark) .bg-slate-800\/50,
+:root:not(.dark) .bg-slate-900 { background-color: var(--bg-subtle) !important; }
+:root:not(.dark) .hover\:bg-\[\#11181C\]:hover,
+:root:not(.dark) .hover\:bg-slate-800:hover { background-color: var(--bg-surface) !important; }
+:root:not(.dark) .hover\:bg-\[\#162026\]:hover,
+:root:not(.dark) .hover\:bg-\[\#1E2B35\]:hover,
+:root:not(.dark) .hover\:bg-slate-700:hover { background-color: #E2DFD7 !important; }
+:root:not(.dark) .border-\[\#1B262E\],
+:root:not(.dark) .border-\[\#1B262E\]\/60,
+:root:not(.dark) .border-slate-700,
+:root:not(.dark) .border-slate-800 { border-color: var(--border-hairline) !important; }
+
+/* Ink hierarchy in Light mode (WCAG AA+ >= 4.5:1) */
+:root:not(.dark) .text-slate-100,
+:root:not(.dark) .text-slate-200,
+:root:not(.dark) .text-\[\#ECF1F4\],
+:root:not(.dark) .text-\[\#F3F4F6\] { color: var(--text-primary) !important; }
+:root:not(.dark) .text-slate-300,
+:root:not(.dark) .text-slate-400 { color: var(--text-secondary) !important; }
+:root:not(.dark) .text-slate-500,
+:root:not(.dark) .text-slate-600 { color: var(--text-muted) !important; }
+
+:root:not(.dark) .text-white { color: var(--text-primary) !important; }
 :root:not(.dark) .bg-accent.text-white,
-:root:not(.dark) button.bg-teal-500 { color: #FFFFFF !important; }
+:root:not(.dark) .bg-teal-600,
+:root:not(.dark) .bg-teal-500,
+:root:not(.dark) button.bg-teal-600,
+:root:not(.dark) button.bg-teal-500,
+:root:not(.dark) .bg-teal-500.text-slate-950,
+:root:not(.dark) .bg-teal-600.text-slate-950,
+:root:not(.dark) .bg-emerald-500,
+:root:not(.dark) .bg-emerald-600,
+:root:not(.dark) .bg-emerald-500.text-slate-950,
+:root:not(.dark) .bg-emerald-600.text-slate-950,
+:root:not(.dark) .bg-amber-500.text-slate-950,
+:root:not(.dark) .bg-rose-600 { color: #FFFFFF !important; }
+:root:not(.dark) .bg-emerald-500,
+:root:not(.dark) .bg-emerald-600 { background-color: #166534 !important; }
+:root:not(.dark) .bg-amber-500 { background-color: #92400E !important; }
+
+/* Deep Forest Teal & Sage accents in Light mode */
+:root:not(.dark) .text-teal-300,
 :root:not(.dark) .text-teal-400,
-:root:not(.dark) .text-teal-300 { color: #B45309 !important; }
-:root:not(.dark) .bg-teal-500\/10 { background-color: rgba(180, 83, 9, 0.08) !important; }
+:root:not(.dark) .text-teal-500 { color: #175E4F !important; }
+:root:not(.dark) .bg-teal-500\/10,
+:root:not(.dark) .bg-teal-500\/15,
+:root:not(.dark) .bg-teal-500\/20 { background-color: #DCECE7 !important; color: #163D34 !important; }
 :root:not(.dark) .border-teal-500\/20,
-:root:not(.dark) .border-teal-500\/30 { border-color: rgba(180, 83, 9, 0.25) !important; }
-:root:not(.dark) .bg-teal-500 { background-color: #B45309 !important; }
-:root:not(.dark) .hover\:bg-teal-400:hover { background-color: #92400E !important; }
+:root:not(.dark) .border-teal-500\/30,
+:root:not(.dark) .border-teal-500\/40 { border-color: rgba(23, 94, 79, 0.28) !important; }
+:root:not(.dark) .bg-teal-600,
+:root:not(.dark) .bg-teal-500 { background-color: #245C4F !important; }
+:root:not(.dark) .hover\:bg-teal-500:hover,
+:root:not(.dark) .hover\:bg-teal-400:hover { background-color: #1B4A3F !important; }
+
+/* Accessible semantic status colors in Light mode */
+:root:not(.dark) .text-amber-100,
+:root:not(.dark) .text-amber-200,
+:root:not(.dark) .text-amber-300,
+:root:not(.dark) .text-amber-400 { color: #92400E !important; }
+:root:not(.dark) .bg-amber-950\/20,
+:root:not(.dark) .bg-amber-950\/30,
+:root:not(.dark) .bg-amber-950\/80 { background-color: rgba(180, 83, 9, 0.11) !important; }
+
+:root:not(.dark) .text-emerald-200,
+:root:not(.dark) .text-emerald-300,
+:root:not(.dark) .text-emerald-400 { color: #166534 !important; }
+:root:not(.dark) .bg-emerald-950\/20,
+:root:not(.dark) .bg-emerald-950\/30,
+:root:not(.dark) .bg-emerald-950\/60 { background-color: #DCFCE7 !important; }
+
+:root:not(.dark) .text-rose-200,
+:root:not(.dark) .text-rose-300,
+:root:not(.dark) .text-rose-400 { color: #9F1239 !important; }
+:root:not(.dark) .bg-rose-950,
+:root:not(.dark) .bg-rose-950\/20,
+:root:not(.dark) .bg-rose-950\/30,
+:root:not(.dark) .bg-rose-950\/40 { background-color: rgba(190, 18, 60, 0.09) !important; }
+
+:root:not(.dark) .text-sky-300,
+:root:not(.dark) .text-sky-400,
+:root:not(.dark) .text-blue-300,
+:root:not(.dark) .text-blue-400 { color: #075985 !important; }
+
+:root:not(.dark) .text-indigo-300,
+:root:not(.dark) .text-indigo-400,
+:root:not(.dark) .text-purple-300,
+:root:not(.dark) .text-purple-400 { color: #3730A3 !important; }
+
+/* Dark mode soft off-white refinement (avoid harsh pure white on dark surfaces) */
+.dark .text-white { color: var(--text-primary); }
+.dark .bg-teal-600.text-white,
+.dark .bg-teal-500.text-white,
+.dark .bg-emerald-600.text-white,
+.dark .bg-rose-600.text-white { color: #FFFFFF; }
+
+/* Dedicated On-Dark surface & text helpers (immune to Light Mode ink overrides) */
+.surface-dark {
+  background: linear-gradient(135deg, #131B20 0%, #0B0F12 100%) !important;
+  border-color: #1E2930 !important;
+  color: var(--text-on-dark-primary);
+}
+.on-dark-primary,
+.surface-dark .text-white,
+.surface-dark .text-slate-100,
+.surface-dark .text-slate-200 { color: var(--text-on-dark-primary) !important; }
+.on-dark-secondary,
+.surface-dark .text-slate-300,
+.surface-dark .text-slate-400 { color: var(--text-on-dark-secondary) !important; }
+.on-dark-muted,
+.surface-dark .text-slate-500 { color: var(--text-on-dark-muted) !important; }
+.surface-dark .on-dark-teal {
+  color: #5EEAD4 !important;
+  background-color: rgba(20, 184, 166, 0.18) !important;
+  border-color: rgba(45, 212, 191, 0.32) !important;
+}

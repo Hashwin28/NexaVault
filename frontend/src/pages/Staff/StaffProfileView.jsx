@@ -7,19 +7,19 @@ export const StaffProfileView = () => {
   return (
     <div className="space-y-6 max-w-3xl mx-auto">
       {/* Profile Header */}
-      <div className="bg-gradient-to-r from-teal-950/40 via-[#11181C] to-[#11181C] p-6 rounded-xl border border-teal-500/20 flex justify-between items-center">
+      <div className="surface-dark bg-gradient-to-r from-teal-950/40 via-[#11181C] to-[#11181C] p-6 rounded-xl border border-teal-500/20 flex justify-between items-center">
         <div>
-          <span className="text-xs font-sans text-teal-400 font-bold uppercase">
+          <span className="text-xs font-sans text-[#5EEAD4] font-bold uppercase">
             Staff Security Profile
           </span>
-          <h2 className="text-xl font-bold text-slate-100 mt-1 font-sans">
+          <h2 className="text-xl font-bold on-dark-primary mt-1 font-sans">
             {user?.full_name || 'Staff Member'}
           </h2>
-          <p className="text-xs text-slate-400 font-sans mt-0.5">
+          <p className="text-xs on-dark-secondary font-sans mt-0.5">
             {user?.email}
           </p>
         </div>
-        <span className="px-3 py-1 rounded bg-teal-500/20 text-teal-300 font-sans text-xs font-bold border border-teal-500/30 uppercase">
+        <span className="px-3 py-1 rounded on-dark-teal font-sans text-xs font-bold border uppercase">
           Role: {user?.role || 'staff'}
         </span>
       </div>

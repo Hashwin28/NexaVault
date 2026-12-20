@@ -642,8 +642,8 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
           <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
             <div className="bg-vault-surface border border-teal-500/30 rounded-2xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto space-y-5 animate-in fade-in">
               <div className="flex items-center justify-between pb-3 border-b border-vault-border">
-                <h3 className="text-sm font-bold text-white font-mono uppercase">Create Course Project</h3>
-                <button onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-white">✕</button>
+                <h3 className="text-base font-semibold text-ink font-sans">Create Course Project</h3>
+                <button onClick={() => setShowCreateModal(false)} className="text-ink-secondary hover:text-ink">✕</button>
               </div>
 
               <form onSubmit={handleCreateProject} className="space-y-4">
@@ -1093,10 +1093,10 @@ export const ProjectsView = ({ defaultProjectId, initialSection, onNavigate }) =
               <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
                 <div className="bg-vault-surface border border-teal-500/30 rounded-2xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto space-y-5 animate-in fade-in">
                   <div className="flex items-center justify-between pb-3 border-b border-vault-border">
-                    <h3 className="text-sm font-bold text-white font-mono uppercase">
+                    <h3 className="text-base font-semibold text-ink font-sans">
                       Submit Deliverable: {selectedRoundForSubmit.title}
                     </h3>
-                    <button onClick={() => setShowSubmitModal(false)} className="text-slate-400 hover:text-white">✕</button>
+                    <button onClick={() => setShowSubmitModal(false)} className="text-ink-secondary hover:text-ink">✕</button>
                   </div>
 
                   <form onSubmit={handleSubmitDeliverable} className="space-y-4">

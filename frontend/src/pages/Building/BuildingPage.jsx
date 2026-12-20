@@ -102,8 +102,8 @@ export const BuildingPage = () => {
           </div>
 
           <h1
-            className="font-display font-normal text-[40px] sm:text-[62px] lg:text-[72px] leading-[1.06] tracking-[-0.02em]"
-            style={{ color: '#F3F4F6' }}
+            className="font-sans font-bold text-[40px] sm:text-[62px] lg:text-[72px] leading-[1.06] tracking-[-0.025em]"
+            style={{ color: '#E6EAEF' }}
           >
             Something Significant
             <br />

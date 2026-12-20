@@ -9,6 +9,7 @@ export default {
     extend: {
       colors: {
         canvas: 'var(--bg-primary)',
+        sidebar: 'var(--bg-sidebar)',
         surface: 'var(--bg-surface)',
         subtle: 'var(--bg-subtle)',
         hairline: 'var(--border-hairline)',
@@ -20,6 +21,8 @@ export default {
         accent: {
           DEFAULT: 'var(--accent)',
           hover: 'var(--accent-hover)',
+          subtle: 'var(--accent-subtle)',
+          border: 'var(--accent-border)',
         },
         vault: {
           bg: 'var(--bg-primary)',
@@ -27,16 +30,15 @@ export default {
           surface: 'var(--bg-surface)',
           elevated: 'var(--bg-subtle)',
           border: 'var(--border-hairline)',
-          'border-teal': 'var(--border-hairline)',
+          'border-teal': 'var(--accent-border)',
           muted: 'var(--text-secondary)',
           heading: 'var(--text-primary)',
         },
       },
       fontFamily: {
-        sans: ['"Instrument Sans"', '"Plus Jakarta Sans"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
-        mono: ['"Space Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-        display: ['"Instrument Serif"', 'Newsreader', 'Georgia', 'serif'],
-        serif: ['"Instrument Serif"', 'Newsreader', 'Georgia', 'serif'],
+        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+        display: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', 'sans-serif'],
       },
       boxShadow: {
         'teal-glow': 'none',

@@ -440,14 +440,14 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
       {/* 4. DYNAMIC RESULTS LEDGER TABLE */}
       <div className="bg-[#11181C] rounded-xl border border-[#1B262E] overflow-hidden shadow-card-subtle">
         {/* Table Subheader */}
-        <div className="px-4 py-2.5 border-b border-[#1B262E] bg-[#0E1418] flex items-center justify-between text-xs font-sans text-slate-400">
+        <div className="px-4 py-2.5 border-b border-hairline bg-subtle flex items-center justify-between text-xs font-sans text-ink-secondary">
           <div>
-            Showing <span className="font-mono text-slate-200">{filteredStudents.length}</span> individual student rows
+            Showing <span className="font-mono font-semibold text-ink">{filteredStudents.length}</span> individual student rows
             {resultsData?.workspace_name && (
-              <span> in <strong className="text-teal-300 font-medium">{resultsData.workspace_name}</strong></span>
+              <span> in <strong className="text-accent font-semibold">{resultsData.workspace_name}</strong></span>
             )}
           </div>
-          <div className="text-[11px] font-mono text-slate-500">
+          <div className="text-[11px] font-mono text-ink-muted">
             {rounds.length} review {rounds.length === 1 ? 'round' : 'rounds'} configured
           </div>
         </div>

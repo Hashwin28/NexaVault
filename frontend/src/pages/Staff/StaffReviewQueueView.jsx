@@ -234,13 +234,13 @@ export const StaffReviewQueueView = () => {
       {/* Main Review Queue Table */}
       <div className="bg-[#11181C] rounded-xl border border-[#1B262E] overflow-hidden">
         {loading ? (
-          <div className="py-16 text-center text-xs font-mono text-slate-500">
+          <div className="py-16 text-center text-xs font-sans text-ink-muted">
             Loading review queue...
           </div>
         ) : queue.length === 0 ? (
-          <div className="py-16 text-center text-xs font-mono text-slate-500">
-            <p className="text-sm font-semibold text-slate-300">🎉 Queue is Empty!</p>
-            <p className="text-slate-500 mt-1">
+          <div className="py-16 text-center font-sans">
+            <p className="text-sm font-semibold text-ink">Queue is Empty</p>
+            <p className="text-xs text-ink-secondary mt-1">
               {statusFilter === 'PENDING' && 'No student submissions are currently awaiting review.'}
               {statusFilter === 'IN_REVIEW' && 'No submissions are currently claimed or in review.'}
               {statusFilter === 'EVALUATED' && 'No draft evaluations pending publication.'}

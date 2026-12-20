@@ -17,7 +17,7 @@ export const Button = ({
   const baseClasses = 'inline-flex items-center justify-center font-sans font-medium transition-all duration-150 rounded-lg select-none outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.995]';
 
   const variants = {
-    primary: 'bg-accent hover:bg-accent-hover text-white dark:text-stone-950 font-semibold border border-transparent',
+    primary: 'bg-[var(--accent-cta)] hover:bg-[var(--accent-cta-hover)] text-white dark:text-slate-950 font-semibold border border-transparent',
     secondary: 'bg-subtle hover:bg-surface text-ink border border-hairline',
     outline: 'bg-transparent hover:bg-subtle text-ink-secondary hover:text-ink border border-hairline',
     ghost: 'bg-transparent hover:bg-subtle text-ink-secondary hover:text-ink',

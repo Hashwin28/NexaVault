@@ -1,4 +1,4 @@
-/* Clean institutional card surface - no expensive backdrop filters */
+/* Clean institutional card surface - uses theme surface token */
 .login-card-blur {
-  background-color: #11181C;
+  background-color: var(--bg-surface);
 }

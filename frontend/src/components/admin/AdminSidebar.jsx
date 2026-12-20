@@ -44,21 +44,21 @@ export const AdminSidebar = ({ activeTab, setActiveTab, isOpen, setIsOpen }) => 
 
       {/* Sidebar container */}
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-50 w-64 bg-[#0B0F12] border-r border-[#1B262E] flex flex-col justify-between transition-transform duration-200 select-none ${
+        className={`fixed top-0 bottom-0 left-0 z-50 w-64 bg-sidebar border-r border-hairline flex flex-col justify-between transition-transform duration-200 select-none ${
           isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         {/* Logo Header */}
-        <div className="p-5 border-b border-[#1B262E] flex items-center justify-between">
+        <div className="p-5 border-b border-hairline flex items-center justify-between">
           <div className="flex items-center gap-2">
             <NexaLogo size="sm" />
-            <span className="text-[10px] font-sans font-semibold px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 uppercase tracking-wider">
+            <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-accent-subtle text-accent border border-accent-border uppercase tracking-wider">
               Admin
             </span>
           </div>
           <button
             onClick={() => setIsOpen(false)}
-            className="lg:hidden text-slate-400 hover:text-white p-1 rounded"
+            className="lg:hidden text-ink-secondary hover:text-ink p-1 rounded"
             aria-label="Close sidebar"
           >
             <X size={18} />
@@ -67,7 +67,7 @@ export const AdminSidebar = ({ activeTab, setActiveTab, isOpen, setIsOpen }) => 
 
         {/* Primary Navigation */}
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          <div className="px-3 py-1.5 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+          <div className="px-3 py-1.5 text-[10px] font-semibold tracking-[0.06em] text-ink-muted uppercase">
             Department Governance
           </div>
           {navItems.map((item) => {
@@ -77,13 +77,13 @@ export const AdminSidebar = ({ activeTab, setActiveTab, isOpen, setIsOpen }) => 
               <button
                 key={item.id}
                 onClick={() => handleItemClick(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-md text-[13px] transition-colors text-left ${
                   isActive
-                    ? 'bg-amber-500/15 text-amber-300 font-semibold border border-amber-500/30'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-[#11181C] border border-transparent'
+                    ? 'bg-accent-subtle text-accent font-semibold border border-accent-border'
+                    : 'text-ink-secondary hover:text-ink hover:bg-surface font-medium border border-transparent'
                 }`}
               >
-                <Icon size={15} className={isActive ? 'text-amber-400' : 'text-slate-400'} />
+                <Icon size={15} className={isActive ? 'text-accent' : 'text-ink-muted'} />
                 <span>{item.label}</span>
               </button>
             );
@@ -91,27 +91,27 @@ export const AdminSidebar = ({ activeTab, setActiveTab, isOpen, setIsOpen }) => 
         </nav>
 
         {/* User Footer & Logout */}
-        <div className="p-3 border-t border-[#1B262E] bg-[#0E1317] space-y-2">
+        <div className="p-3 border-t border-hairline bg-sidebar space-y-2">
           <button
             onClick={() => handleItemClick('profile')}
-            className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded bg-[#11181C] border transition-colors text-left ${
+            className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg bg-surface border transition-colors text-left ${
               activeTab === 'profile'
-                ? 'border-amber-500/40 text-amber-300'
-                : 'border-[#1B262E] text-slate-300 hover:border-slate-600'
+                ? 'border-accent-border text-accent'
+                : 'border-hairline text-ink hover:border-ink-muted'
             }`}
           >
-            <div className="w-7 h-7 rounded bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-300 font-semibold text-xs">
+            <div className="w-7 h-7 rounded-md bg-accent-subtle border border-accent-border flex items-center justify-center text-accent font-semibold text-xs">
               {user?.full_name ? user.full_name.charAt(0).toUpperCase() : 'A'}
             </div>
             <div className="flex-1 min-w-0">
-              <div className="text-xs font-semibold text-slate-200 truncate">{user?.full_name || 'Administrator'}</div>
-              <div className="text-[10px] text-slate-500 font-mono truncate">{user?.email}</div>
+              <div className="text-xs font-semibold text-ink truncate">{user?.full_name || 'Administrator'}</div>
+              <div className="text-[10px] text-ink-muted font-mono truncate">{user?.email}</div>
             </div>
           </button>
 
           <button
             onClick={logout}
-            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs text-rose-400 bg-rose-950/20 border border-rose-900/30 hover:bg-rose-950/40 rounded transition-colors"
+            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/25 hover:bg-rose-500/15 rounded-md transition-colors"
           >
             <LogOut size={12} />
             <span>Sign Out</span>

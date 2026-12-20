@@ -17,7 +17,7 @@ export const NexaLogo = ({ className = '', size = 'md', forceDark = false }) => 
           viewBox="0 0 40 40"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
-          className={forceDark ? undefined : 'text-teal-400'}
+          className={forceDark ? undefined : 'text-accent'}
           style={forceDark ? { color: '#2DD4BF' } : undefined}
         >
           {/* Subtle background glow circle */}
@@ -55,12 +55,12 @@ export const NexaLogo = ({ className = '', size = 'md', forceDark = false }) => 
       {/* Brand Wordmark */}
       <div className="flex flex-col">
         <span
-          className={`font-bold tracking-wider uppercase text-lg leading-none font-display ${forceDark ? '' : 'text-vault-heading'}`}
-          style={forceDark ? { color: '#F5F4F0' } : undefined}
+          className={`font-bold tracking-wider uppercase text-lg leading-none font-sans ${forceDark ? '' : 'text-ink'}`}
+          style={forceDark ? { color: '#E6EAEF' } : undefined}
         >
           NEXA
           <span
-            className={forceDark ? undefined : 'text-teal-400'}
+            className={forceDark ? undefined : 'text-accent'}
             style={forceDark ? { color: '#2DD4BF' } : undefined}
           >
             VAULT

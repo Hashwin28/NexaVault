@@ -1,17 +1,16 @@
 :root {
-  /* NexaVault Dark Theme Colors */
-  --color-vault-bg: #080C0E;
-  --color-vault-canvas: #0B0F12;
-  --color-vault-surface: #11181C;
-  --color-vault-elevated: #162026;
-  --color-vault-border: #1B262E;
-  --color-vault-border-teal: rgba(20, 184, 166, 0.22);
-  --color-vault-muted: #81939E;
-  --color-vault-heading: #ECF1F4;
-
-  /* Deep Teal Accents */
-  --color-teal-500: #14B8A6;
+  /* NexaVault Centralized Palette & Typography Tokens */
   --color-teal-400: #2DD4BF;
+  --color-teal-500: #14B8A6;
   --color-teal-600: #0D9488;
-  --color-teal-700: #115E59;
+  --color-teal-700: #0F766E;
+
+  --color-vault-bg: var(--bg-primary);
+  --color-vault-canvas: var(--bg-subtle);
+  --color-vault-surface: var(--bg-surface);
+  --color-vault-elevated: var(--bg-subtle);
+  --color-vault-border: var(--border-hairline);
+  --color-vault-border-teal: var(--accent-border);
+  --color-vault-muted: var(--text-secondary);
+  --color-vault-heading: var(--text-primary);
 }

@@ -134,9 +134,9 @@ export const CommitDistributionChart = ({ contributors = [] }) => {
             y={marginTop + plotHeight / 2}
             transform={`rotate(-90, 14, ${marginTop + plotHeight / 2})`}
             textAnchor="middle"
-            fill="#81939E"
+            fill="var(--chart-text-muted)"
             fontSize="11"
-            fontFamily="IBM Plex Mono, monospace"
+            fontFamily="var(--font-mono)"
           >
             Total Commits
           </text>
@@ -151,7 +151,7 @@ export const CommitDistributionChart = ({ contributors = [] }) => {
                   y1={y}
                   x2={marginLeft + computedPlotWidth}
                   y2={y}
-                  stroke={tickVal === 0 ? '#334155' : '#1B262E'}
+                  stroke={tickVal === 0 ? 'var(--chart-axis)' : 'var(--chart-grid)'}
                   strokeDasharray={tickVal === 0 ? undefined : '4 4'}
                   strokeWidth={1}
                 />
@@ -159,9 +159,9 @@ export const CommitDistributionChart = ({ contributors = [] }) => {
                   x={marginLeft - 10}
                   y={y + 4}
                   textAnchor="end"
-                  fill="#94A3B8"
+                  fill="var(--chart-text-muted)"
                   fontSize="11"
-                  fontFamily="IBM Plex Mono, monospace"
+                  fontFamily="var(--font-mono)"
                 >
                   {tickVal}
                 </text>
@@ -175,7 +175,7 @@ export const CommitDistributionChart = ({ contributors = [] }) => {
             y1={marginTop}
             x2={marginLeft}
             y2={marginTop + plotHeight}
-            stroke="#334155"
+            stroke="var(--chart-axis)"
             strokeWidth={1}
           />
 
@@ -215,7 +215,7 @@ export const CommitDistributionChart = ({ contributors = [] }) => {
                     width={barWidth + 12}
                     height={plotHeight}
                     rx={6}
-                    fill="rgba(255,255,255,0.03)"
+                    fill="var(--chart-hover-bg)"
                   />
                 )}
 
@@ -228,7 +228,7 @@ export const CommitDistributionChart = ({ contributors = [] }) => {
                   rx={5}
                   fill={contrib.is_mapped ? 'url(#nexaBarMapped)' : 'url(#nexaBarUnmapped)'}
                   opacity={hoveredKey && !isHovered ? 0.65 : 1}
-                  stroke={isHovered ? '#ECF1F4' : 'transparent'}
+                  stroke={isHovered ? 'var(--chart-hover-stroke)' : 'transparent'}
                   strokeWidth={isHovered ? 1.5 : 0}
                 />
 
@@ -237,10 +237,10 @@ export const CommitDistributionChart = ({ contributors = [] }) => {
                   x={slotCenter}
                   y={Math.max(14, barY - 7)}
                   textAnchor="middle"
-                  fill={contrib.is_mapped ? '#5EEAD4' : '#FCD34D'}
+                  fill={contrib.is_mapped ? 'var(--accent)' : '#D97706'}
                   fontSize="12"
                   fontWeight="700"
-                  fontFamily="IBM Plex Mono, monospace"
+                  fontFamily="var(--font-mono)"
                 >
                   {count}
                 </text>
@@ -252,9 +252,9 @@ export const CommitDistributionChart = ({ contributors = [] }) => {
                     y={labelY}
                     textAnchor="end"
                     transform={`rotate(-32, ${labelX}, ${labelY})`}
-                    fill={isHovered ? '#ECF1F4' : '#CBD5E1'}
+                    fill={isHovered ? 'var(--text-primary)' : 'var(--chart-text)'}
                     fontSize="11"
-                    fontFamily="Inter, sans-serif"
+                    fontFamily="var(--font-sans)"
                   >
                     {shortName}
                   </text>
@@ -263,9 +263,9 @@ export const CommitDistributionChart = ({ contributors = [] }) => {
                     x={labelX}
                     y={labelY}
                     textAnchor="middle"
-                    fill={isHovered ? '#ECF1F4' : '#CBD5E1'}
+                    fill={isHovered ? 'var(--text-primary)' : 'var(--chart-text)'}
                     fontSize="11"
-                    fontFamily="Inter, sans-serif"
+                    fontFamily="var(--font-sans)"
                   >
                     {shortName}
                   </text>
@@ -277,9 +277,9 @@ export const CommitDistributionChart = ({ contributors = [] }) => {
                     x={labelX}
                     y={labelY + 15}
                     textAnchor="middle"
-                    fill={contrib.is_mapped ? '#2DD4BF' : '#F59E0B'}
+                    fill={contrib.is_mapped ? 'var(--accent)' : '#D97706'}
                     fontSize="9.5"
-                    fontFamily="IBM Plex Mono, monospace"
+                    fontFamily="var(--font-mono)"
                   >
                     {contrib.is_mapped
                       ? (contrib.github_login ? `@${truncateLabel(contrib.github_login, 14)}` : 'Verified')

@@ -27,15 +27,15 @@ export const StaffSmartSearchView = ({ onSelectProject }) => {
   return (
     <div className="space-y-6">
       {/* Search Header */}
-      <div className="bg-gradient-to-r from-[#11181C] to-[#0B0F12] p-6 rounded-xl border border-[#1B262E] space-y-4">
+      <div className="surface-dark bg-gradient-to-r from-[#11181C] to-[#0B0F12] p-6 rounded-xl border border-[#1B262E] space-y-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-100 font-sans flex items-center gap-2">
+          <h2 className="text-xl font-bold on-dark-primary font-sans flex items-center gap-2">
             Smart Search Engine
-            <span className="text-xs px-2 py-0.5 rounded bg-teal-500/20 text-teal-300 font-sans">
+            <span className="text-xs px-2 py-0.5 rounded on-dark-teal border font-sans font-medium">
               Staff Scoped
             </span>
           </h2>
-          <p className="text-xs text-slate-400 mt-1 font-sans">
+          <p className="text-xs on-dark-secondary mt-1 font-sans">
             Search managed workspaces, group names, project titles, submissions, and enrolled student rosters.
           </p>
         </div>
@@ -47,7 +47,7 @@ export const StaffSmartSearchView = ({ onSelectProject }) => {
             placeholder="Search keywords, project names, student emails, group names..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="flex-1 bg-[#0B0F12] border border-[#1B262E] rounded-lg px-4 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-teal-500 font-sans"
+            className="flex-1 bg-surface border border-hairline rounded-lg px-4 py-2.5 text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:border-teal-500 font-sans"
             required
           />
           <button

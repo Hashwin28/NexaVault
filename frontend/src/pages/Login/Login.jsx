@@ -5,6 +5,7 @@ import { HeroVaultGraphic } from '../../components/layout/HeroVaultGraphic';
 import { Input } from '../../components/ui/Input';
 import { Button } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/Alert';
+import { ThemeToggle } from '../../components/ui/ThemeToggle';
 import { useAuth } from '../../context/AuthContext';
 import { authApi } from '../../api/authApi';
 import './Login.css';
@@ -104,17 +105,20 @@ export const Login = () => {
   const isLoading = isSubmitting || authLoading;
 
   return (
-    <div className="min-h-screen w-full bg-[#080C0E] text-[#ECF1F4] flex flex-col justify-between relative overflow-hidden font-sans">
+    <div className="min-h-screen w-full bg-canvas text-ink flex flex-col justify-between relative overflow-hidden font-sans">
       <HeroVaultGraphic />
 
       <div className="relative z-10 w-full max-w-6xl mx-auto px-6 lg:px-8 py-8 flex-1 flex flex-col justify-between">
         
         {/* Top Header */}
-        <header className="flex items-center justify-between w-full pb-5 border-b border-[#1B262E]">
+        <header className="flex items-center justify-between w-full pb-5 border-b border-hairline">
           <NexaLogo size="md" />
-          <div className="hidden sm:flex items-center gap-2 text-xs font-mono text-slate-500">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-            <span>SYSTEM OPERATIONAL</span>
+          <div className="flex items-center gap-3">
+            <div className="hidden sm:flex items-center gap-2 text-xs font-mono text-ink-muted">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+              <span>SYSTEM OPERATIONAL</span>
+            </div>
+            <ThemeToggle />
           </div>
         </header>
 

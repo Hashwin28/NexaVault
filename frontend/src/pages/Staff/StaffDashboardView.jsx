@@ -79,10 +79,10 @@ export const StaffDashboardView = ({ onNavigate }) => {
           </button>
           <button
             onClick={() => onNavigate('review-queue')}
-            className="px-3.5 py-1.5 bg-teal-600 hover:bg-teal-500 text-slate-950 text-xs font-semibold rounded transition-colors flex items-center gap-1.5"
+            className="px-3.5 py-1.5 bg-teal-600 hover:bg-teal-500 text-white dark:text-slate-950 text-xs font-semibold rounded transition-colors flex items-center gap-1.5"
           >
             <span>Review Queue</span>
-            <span className="bg-slate-950/30 px-1.5 py-0.5 rounded text-[10px]">
+            <span className="bg-white/20 dark:bg-slate-950/30 px-1.5 py-0.5 rounded text-[10px]">
               {reviewQueue.length}
             </span>
           </button>

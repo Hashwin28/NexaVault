@@ -20,12 +20,12 @@ export const Header = ({ onOpenSidebar, activeTab }) => {
   const title = tabTitles[activeTab] || 'Student Portal';
 
   return (
-    <header className="sticky top-0 z-30 w-full bg-[#0B0F12] border-b border-[#1B262E] px-6 py-3.5 flex items-center justify-between select-none">
+    <header className="sticky top-0 z-30 w-full bg-sidebar/95 backdrop-blur-sm border-b border-hairline px-6 py-3.5 flex items-center justify-between select-none">
       {/* Left: Mobile Toggle & Page Title */}
       <div className="flex items-center gap-4">
         <button
           onClick={onOpenSidebar}
-          className="lg:hidden text-slate-400 hover:text-white p-1.5 rounded bg-[#11181C] border border-[#1B262E]"
+          className="lg:hidden text-ink-secondary hover:text-ink p-1.5 rounded-md bg-surface border border-hairline"
           aria-label="Open navigation menu"
         >
           <Menu size={18} />
@@ -33,14 +33,14 @@ export const Header = ({ onOpenSidebar, activeTab }) => {
 
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-lg font-semibold tracking-tight text-white font-sans">
+            <h1 className="text-base sm:text-lg font-semibold tracking-tight text-ink font-sans">
               {title}
             </h1>
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-teal-500/10 border border-teal-500/20 text-[10px] font-semibold text-teal-400 uppercase">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-accent-subtle border border-accent-border text-[10px] font-mono font-semibold text-accent uppercase tracking-wider">
               Student
             </span>
           </div>
-          <p className="text-[11px] text-slate-400 hidden sm:block">
+          <p className="text-xs text-ink-muted hidden sm:block">
             NexaVault Academic Management Platform
           </p>
         </div>
@@ -50,10 +50,10 @@ export const Header = ({ onOpenSidebar, activeTab }) => {
       <div className="flex items-center gap-2.5">
         <ThemeToggle />
         <div className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-lg bg-surface border border-hairline text-xs text-ink-secondary">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+          <span className="w-1.5 h-1.5 rounded-full bg-accent"></span>
           <span className="text-accent font-mono font-medium">STUDENT</span>
           <span className="text-ink-muted">|</span>
-          <span className="truncate max-w-[180px] text-ink">{user?.full_name || user?.email}</span>
+          <span className="truncate max-w-[180px] text-ink font-medium">{user?.full_name || user?.email}</span>
         </div>
       </div>
     </header>
