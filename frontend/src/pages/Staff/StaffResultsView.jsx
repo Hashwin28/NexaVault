@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { workspaceApi } from '../../api/workspaceApi';
 import { resultApi } from '../../api/resultApi';
+import { StaffGroupResultsPanel } from '../../components/staff/StaffGroupResultsPanel';
+import { StaffMarksEntryWorkbench } from '../../components/staff/StaffMarksEntryWorkbench';
 
 export const StaffResultsView = ({ selectedWorkspaceId }) => {
   const [workspaces, setWorkspaces] = useState([]);
@@ -32,10 +34,109 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
   // Selected student for detail scorecard modal
   const [inspectStudent, setInspectStudent] = useState(null);
 
-  // Fetch workspaces on mount
+  // Results Module Sub-Views: 'overview' | 'groups' | 'marks' | 'ledger'
+  const [activeSubView, setActiveSubView] = useState('overview');
+  const [overviewData, setOverviewData] = useState(null);
+  const [loadingOverview, setLoadingOverview] = useState(true);
+  const [overviewYear, setOverviewYear] = useState('ALL');
+  const [overviewStatus, setOverviewStatus] = useState('ALL');
+  const [overviewSearch, setOverviewSearch] = useState('');
+
+  // Selected Round for Group-wise Results & Marks Entry
+  const [selectedRoundId, setSelectedRoundId] = useState(null);
+  const [roundGroupData, setRoundGroupData] = useState(null);
+  const [loadingRoundGroup, setLoadingRoundGroup] = useState(false);
+
+  // New Review Round Modal
+  const [showNewRoundModal, setShowNewRoundModal] = useState(false);
+  const [newRoundWsId, setNewRoundWsId] = useState('');
+  const [newRoundTitle, setNewRoundTitle] = useState('');
+  const [newRoundMaxScore, setNewRoundMaxScore] = useState(50);
+  const [newRoundDueDate, setNewRoundDueDate] = useState('');
+  const [creatingRound, setCreatingRound] = useState(false);
+  const [newRoundError, setNewRoundError] = useState(null);
+
+  // Fetch workspaces & overview on mount
   useEffect(() => {
     fetchWorkspaces();
   }, []);
+
+  useEffect(() => {
+    fetchStaffOverview();
+  }, [overviewYear, overviewStatus]);
+
+  useEffect(() => {
+    if (activeWorkspaceId && selectedRoundId && (activeSubView === 'groups' || activeSubView === 'marks')) {
+      fetchRoundGroupResults(activeWorkspaceId, selectedRoundId);
+    }
+  }, [activeWorkspaceId, selectedRoundId, activeSubView]);
+
+  const fetchStaffOverview = async () => {
+    setLoadingOverview(true);
+    try {
+      const data = await resultApi.getStaffOverview({
+        academicYear: overviewYear,
+        status: overviewStatus,
+        search: overviewSearch,
+      });
+      setOverviewData(data);
+    } catch (err) {
+      console.error('Failed to load staff results overview:', err);
+    } finally {
+      setLoadingOverview(false);
+    }
+  };
+
+  const fetchRoundGroupResults = async (wsId, rId) => {
+    setLoadingRoundGroup(true);
+    try {
+      const data = await resultApi.getRoundGroupResults(wsId, rId);
+      setRoundGroupData(data);
+    } catch (err) {
+      console.error('Failed to load round group results:', err);
+      setRoundGroupData(null);
+    } finally {
+      setLoadingRoundGroup(false);
+    }
+  };
+
+  const handleOpenRoundView = (wsId, rId, targetView = 'groups') => {
+    setActiveWorkspaceId(wsId);
+    setSelectedRoundId(rId);
+    setActiveSubView(targetView);
+  };
+
+  const handleCreateRound = async (e) => {
+    e.preventDefault();
+    const targetWs = newRoundWsId || activeWorkspaceId || workspaces[0]?.id;
+    if (!targetWs || !newRoundTitle.trim() || !newRoundDueDate) {
+      setNewRoundError('Workspace, round title, and due date are required.');
+      return;
+    }
+    setCreatingRound(true);
+    setNewRoundError(null);
+    try {
+      const created = await workspaceApi.createRound(targetWs, {
+        title: newRoundTitle.trim(),
+        max_score: Number(newRoundMaxScore) || 50,
+        due_date: new Date(newRoundDueDate).toISOString(),
+        is_open: true,
+      });
+      setShowNewRoundModal(false);
+      setNewRoundTitle('');
+      await fetchStaffOverview();
+      if (targetWs === activeWorkspaceId) {
+        await fetchWorkspaceResults(targetWs);
+      }
+      if (created?.id) {
+        handleOpenRoundView(targetWs, created.id, 'marks');
+      }
+    } catch (err) {
+      setNewRoundError(err.message || 'Failed to create review round.');
+    } finally {
+      setCreatingRound(false);
+    }
+  };
 
   // Update active workspace if parent prop changes
   useEffect(() => {
@@ -75,6 +176,9 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
     try {
       const data = await resultApi.getWorkspaceResults(wsId);
       setResultsData(data);
+      if (data?.rounds?.length > 0 && (!selectedRoundId || !data.rounds.some((r) => r.id === selectedRoundId))) {
+        setSelectedRoundId(data.rounds[0].id);
+      }
     } catch (err) {
       setResultsError(err.message || 'Failed to load workspace results ledger.');
       setResultsData(null);
@@ -120,6 +224,10 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
       setShowPublishModal(false);
       setTimeout(() => setPublishSuccessMsg(null), 6000);
       await fetchWorkspaceResults(activeWorkspaceId);
+      if (selectedRoundId) {
+        await fetchRoundGroupResults(activeWorkspaceId, selectedRoundId);
+      }
+      await fetchStaffOverview();
     } catch (err) {
       setPublishError(err.message || 'Failed to publish results.');
     } finally {
@@ -260,6 +368,267 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
           </button>
         </div>
       </div>
+
+      {/* Sub-view Navigation Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            { id: 'overview', label: 'Results Overview' },
+            { id: 'groups', label: 'Group-wise Results' },
+            { id: 'marks', label: 'Marks Entry' },
+            { id: 'ledger', label: 'Full Workspace Ledger' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveSubView(tab.id)}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors border ${
+                activeSubView === tab.id
+                  ? 'bg-accent-subtle text-accent border-accent-border font-semibold'
+                  : 'bg-surface text-ink-secondary border-hairline hover:text-ink'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {(activeSubView === 'groups' || activeSubView === 'marks') && rounds.length > 0 && (
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] font-mono uppercase text-ink-muted">Round:</label>
+            <select
+              value={selectedRoundId || ''}
+              onChange={(e) => setSelectedRoundId(Number(e.target.value))}
+              className="bg-surface border border-hairline rounded-lg px-3 py-1.5 text-xs text-ink font-sans outline-none focus:border-accent"
+            >
+              {rounds.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.title} (Max {r.max_score})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+
+      {/* SCREEN 1: STAFF RESULTS OVERVIEW */}
+      {activeSubView === 'overview' && (
+        <div className="space-y-5">
+          {/* Overview Controls & Academic Year Selector */}
+          <div className="bg-surface border border-hairline rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                aria-label="Academic Year"
+                value={overviewYear}
+                onChange={(e) => setOverviewYear(e.target.value)}
+                className="bg-canvas border border-hairline rounded-lg px-3 py-1.5 text-xs text-ink outline-none focus:border-accent"
+              >
+                <option value="ALL">All Academic Years</option>
+                {(overviewData?.academic_years || []).map((yr) => (
+                  <option key={yr} value={yr}>{yr}</option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Result Status Filter"
+                value={overviewStatus}
+                onChange={(e) => setOverviewStatus(e.target.value)}
+                className="bg-canvas border border-hairline rounded-lg px-3 py-1.5 text-xs text-ink outline-none focus:border-accent"
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="DRAFT">Draft</option>
+                <option value="UNDER_REVIEW">Under Review</option>
+                <option value="APPROVED">Approved</option>
+                <option value="PUBLISHED">Published</option>
+                <option value="CORRECTED">Corrected</option>
+              </select>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={overviewSearch}
+                  onChange={(e) => setOverviewSearch(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && fetchStaffOverview()}
+                  placeholder="Search workspace or round..."
+                  className="bg-canvas border border-hairline rounded-lg px-3 py-1.5 text-xs text-ink placeholder:text-ink-muted outline-none focus:border-accent min-w-[200px]"
+                />
+                <button
+                  type="button"
+                  onClick={fetchStaffOverview}
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg bg-subtle hover:bg-surface text-ink border border-hairline"
+                >
+                  Filter
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setNewRoundWsId(activeWorkspaceId || workspaces[0]?.id || '');
+                setNewRoundError(null);
+                setShowNewRoundModal(true);
+              }}
+              className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[var(--accent-cta)] hover:bg-[var(--accent-cta-hover)] text-white dark:text-slate-950"
+            >
+              + New Review Round
+            </button>
+          </div>
+
+          {/* Overview KPIs */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-surface border border-hairline rounded-xl p-4">
+              <div className="text-[11px] font-mono uppercase text-ink-muted">Active Review Rounds</div>
+              <div className="text-2xl font-bold font-mono text-ink mt-1">
+                {loadingOverview ? '...' : overviewData?.kpis?.active_rounds ?? 0}
+              </div>
+            </div>
+            <div className="bg-surface border border-hairline rounded-xl p-4">
+              <div className="text-[11px] font-mono uppercase text-ink-muted">Pending Evaluations</div>
+              <div className="text-2xl font-bold font-mono text-amber-700 dark:text-amber-300 mt-1">
+                {loadingOverview ? '...' : overviewData?.kpis?.pending_evaluations ?? 0}
+              </div>
+            </div>
+            <div className="bg-surface border border-hairline rounded-xl p-4">
+              <div className="text-[11px] font-mono uppercase text-ink-muted">Approved Results</div>
+              <div className="text-2xl font-bold font-mono text-sky-700 dark:text-sky-300 mt-1">
+                {loadingOverview ? '...' : overviewData?.kpis?.approved_results ?? 0}
+              </div>
+            </div>
+            <div className="bg-surface border border-hairline rounded-xl p-4">
+              <div className="text-[11px] font-mono uppercase text-ink-muted">Published Results</div>
+              <div className="text-2xl font-bold font-mono text-accent mt-1">
+                {loadingOverview ? '...' : overviewData?.kpis?.published_results ?? 0}
+              </div>
+            </div>
+          </div>
+
+          {/* Workspace Results Listing Table */}
+          <div className="bg-surface border border-hairline rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-sidebar border-b border-hairline text-ink-secondary font-mono text-[10px] uppercase">
+                  <tr>
+                    <th className="py-3 px-4">Workspace</th>
+                    <th className="py-3 px-4">Evaluation Round</th>
+                    <th className="py-3 px-4 text-center">Groups</th>
+                    <th className="py-3 px-4 text-center">Students</th>
+                    <th className="py-3 px-4">Evaluation Progress</th>
+                    <th className="py-3 px-4">Result Status</th>
+                    <th className="py-3 px-4">Last Updated</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-hairline">
+                  {loadingOverview ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-ink-muted">
+                        Loading workspace evaluation records...
+                      </td>
+                    </tr>
+                  ) : (overviewData?.records || []).length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-ink-secondary">
+                        No evaluation rounds match the selected filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    (overviewData?.records || []).map((rec) => (
+                      <tr key={`${rec.workspace_id}-${rec.round_id}`} className="hover:bg-subtle/40">
+                        <td className="py-3 px-4">
+                          <div className="font-mono text-[11px] font-semibold text-accent">{rec.workspace_id}</div>
+                          <div className="font-medium text-ink">{rec.workspace_name}</div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-ink">{rec.round_title}</div>
+                          <div className="text-[11px] font-mono text-ink-muted">Max {rec.max_score} · {rec.term}</div>
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono text-ink">{rec.groups_count}</td>
+                        <td className="py-3 px-4 text-center font-mono text-ink">{rec.students_count}</td>
+                        <td className="py-3 px-4 min-w-[140px]">
+                          <div className="flex items-center justify-between text-[11px] font-mono text-ink-secondary mb-1">
+                            <span>{rec.evaluated_count}/{rec.students_count}</span>
+                            <span>{rec.evaluation_progress}%</span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-subtle overflow-hidden">
+                            <div
+                              className="h-full bg-accent rounded-full"
+                              style={{ width: `${rec.evaluation_progress}%` }}
+                            />
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="inline-flex px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-accent-subtle text-accent border border-accent-border">
+                            {rec.result_status.replace('_', ' ')}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[11px] text-ink-muted">
+                          {rec.last_updated ? formatReviewDate(rec.last_updated) : '—'}
+                        </td>
+                        <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenRoundView(rec.workspace_id, rec.round_id, 'groups')}
+                            className="px-2.5 py-1 text-[11px] font-medium rounded bg-accent-subtle text-accent border border-accent-border hover:opacity-90"
+                          >
+                            Group Results
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenRoundView(rec.workspace_id, rec.round_id, 'marks')}
+                            className="px-2.5 py-1 text-[11px] font-medium rounded bg-subtle text-ink border border-hairline hover:bg-surface"
+                          >
+                            Marks
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SCREEN 2: GROUP-WISE WORKSPACE RESULTS */}
+      {activeSubView === 'groups' && (
+        <StaffGroupResultsPanel
+          workspaceId={activeWorkspaceId}
+          roundId={selectedRoundId}
+          roundData={roundGroupData}
+          loading={loadingRoundGroup}
+          onOpenMarksEntry={() => setActiveSubView('marks')}
+          onOpenPublishModal={(rId) => handleOpenPublishModal(rId)}
+          onRefresh={async () => {
+            if (activeWorkspaceId && selectedRoundId) {
+              await fetchRoundGroupResults(activeWorkspaceId, selectedRoundId);
+            }
+            await fetchWorkspaceResults(activeWorkspaceId);
+            await fetchStaffOverview();
+          }}
+        />
+      )}
+
+      {/* SCREEN 3: MARKS ENTRY & COMPONENT CONFIG WORKBENCH */}
+      {activeSubView === 'marks' && (
+        <StaffMarksEntryWorkbench
+          workspaceId={activeWorkspaceId}
+          roundId={selectedRoundId}
+          roundData={roundGroupData}
+          onBackToGroups={() => setActiveSubView('groups')}
+          onRefresh={async () => {
+            if (activeWorkspaceId && selectedRoundId) {
+              await fetchRoundGroupResults(activeWorkspaceId, selectedRoundId);
+            }
+            await fetchWorkspaceResults(activeWorkspaceId);
+            await fetchStaffOverview();
+          }}
+        />
+      )}
+
+      {activeSubView === 'ledger' && (
+        <>
 
       {/* Publish Success Banner */}
       {publishSuccessMsg && (
@@ -840,6 +1209,8 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
           </div>
         </div>
       )}
+        </>
+      )}
 
       {/* 6. PUBLISH RESULTS CONFIRMATION MODAL */}
       {showPublishModal && (() => {
@@ -1001,6 +1372,87 @@ export const StaffResultsView = ({ selectedWorkspaceId }) => {
           </div>
         );
       })()}
+
+      {/* New Review Round Modal */}
+      {showNewRoundModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-surface border border-hairline rounded-xl w-full max-w-md p-5 space-y-4">
+            <h3 className="text-base font-semibold text-ink">Create New Review Round</h3>
+            {newRoundError && (
+              <div className="p-2.5 rounded bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs">
+                {newRoundError}
+              </div>
+            )}
+            <form onSubmit={handleCreateRound} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-ink-secondary mb-1">Workspace</label>
+                <select
+                  value={newRoundWsId}
+                  onChange={(e) => setNewRoundWsId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-canvas border border-hairline rounded-lg text-ink"
+                  required
+                >
+                  {workspaces.map((ws) => (
+                    <option key={ws.id} value={ws.id}>
+                      {ws.name} ({ws.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-ink-secondary mb-1">Round Title</label>
+                <input
+                  type="text"
+                  value={newRoundTitle}
+                  onChange={(e) => setNewRoundTitle(e.target.value)}
+                  placeholder="e.g., Round 2: Implementation & Demo"
+                  className="w-full px-3 py-2 text-xs bg-canvas border border-hairline rounded-lg text-ink"
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-ink-secondary mb-1">Max Marks</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={newRoundMaxScore}
+                    onChange={(e) => setNewRoundMaxScore(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-mono bg-canvas border border-hairline rounded-lg text-ink"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-ink-secondary mb-1">Due Date</label>
+                  <input
+                    type="date"
+                    value={newRoundDueDate}
+                    onChange={(e) => setNewRoundDueDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-mono bg-canvas border border-hairline rounded-lg text-ink"
+                    required
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewRoundModal(false)}
+                  className="px-3 py-1.5 text-xs text-ink-secondary hover:text-ink"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingRound}
+                  className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-[var(--accent-cta)] hover:bg-[var(--accent-cta-hover)] text-white dark:text-slate-950 disabled:opacity-50"
+                >
+                  {creatingRound ? 'Creating...' : 'Create Round'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -3,6 +3,73 @@ import { apiRequest, API_BASE_URL } from './client';
 export const resultApi = {
   getMyResults: (options = {}) => apiRequest('/results/me', options),
 
+  getMyGroupResults: (academicYear = null) => {
+    const params = academicYear && academicYear !== 'ALL' ? `?academic_year=${encodeURIComponent(academicYear)}` : '';
+    return apiRequest(`/results/me/group-results${params}`);
+  },
+
+  getMyResultDetail: (entryId) => apiRequest(`/results/me/entry/${entryId}`),
+
+  getStaffOverview: ({ academicYear, status, search } = {}) => {
+    const qs = new URLSearchParams();
+    if (academicYear && academicYear !== 'ALL') qs.set('academic_year', academicYear);
+    if (status && status !== 'ALL') qs.set('status', status);
+    if (search && search.trim()) qs.set('search', search.trim());
+    const queryStr = qs.toString();
+    return apiRequest(`/results/staff/overview${queryStr ? `?${queryStr}` : ''}`);
+  },
+
+  getRoundGroupResults: (workspaceId, roundId) =>
+    apiRequest(`/results/workspace/${workspaceId}/rounds/${roundId}/groups`),
+
+  configureRoundComponents: (workspaceId, roundId, components) =>
+    apiRequest(`/results/workspace/${workspaceId}/rounds/${roundId}/components`, {
+      method: 'PUT',
+      body: { components },
+    }),
+
+  saveRoundMarks: (workspaceId, roundId, entries) =>
+    apiRequest(`/results/workspace/${workspaceId}/rounds/${roundId}/marks`, {
+      method: 'PUT',
+      body: { entries },
+    }),
+
+  importRoundMarksCsv: async (workspaceId, roundId, file) => {
+    const token = localStorage.getItem('nexavault_jwt_token');
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await fetch(`${API_BASE_URL}/results/workspace/${workspaceId}/rounds/${roundId}/import-csv`, {
+      method: 'POST',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: formData,
+    });
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(json.detail || 'Failed to import CSV marks.');
+    }
+    return json;
+  },
+
+  submitRoundForReview: (workspaceId, roundId, notes = null) =>
+    apiRequest(`/results/workspace/${workspaceId}/rounds/${roundId}/submit-review`, {
+      method: 'POST',
+      body: { notes },
+    }),
+
+  returnRoundForRevision: (workspaceId, roundId, notes = null) =>
+    apiRequest(`/results/workspace/${workspaceId}/rounds/${roundId}/return-revision`, {
+      method: 'POST',
+      body: { notes },
+    }),
+
+  approveRoundResults: (workspaceId, roundId, notes = null) =>
+    apiRequest(`/results/workspace/${workspaceId}/rounds/${roundId}/approve`, {
+      method: 'POST',
+      body: { notes },
+    }),
+
   correctScore: (resultEntryId, data) =>
     apiRequest(`/results/${resultEntryId}/correct`, { method: 'PATCH', body: data }),
 

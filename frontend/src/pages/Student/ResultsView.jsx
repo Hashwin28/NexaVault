@@ -16,6 +16,17 @@ export const ResultsView = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('ALL');
+  const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'group-results'
+  const [academicYear, setAcademicYear] = useState('ALL');
+
+  // Group-wise results state
+  const [groupResultsData, setGroupResultsData] = useState(null);
+  const [loadingGroups, setLoadingGroups] = useState(false);
+
+  // Individual evaluation detail modal state
+  const [detailData, setDetailData] = useState(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState(null);
 
   const fetchResults = async () => {
     setLoading(true);
@@ -30,16 +41,59 @@ export const ResultsView = () => {
     }
   };
 
+  const fetchGroupResults = async (yr = academicYear) => {
+    if (typeof resultApi.getMyGroupResults !== 'function') return;
+    setLoadingGroups(true);
+    try {
+      const data = await resultApi.getMyGroupResults(yr);
+      setGroupResultsData(data);
+    } catch (err) {
+      console.error('Failed to load group-wise results:', err);
+    } finally {
+      setLoadingGroups(false);
+    }
+  };
+
+  const handleOpenDetail = async (entryId) => {
+    if (!entryId || typeof resultApi.getMyResultDetail !== 'function') return;
+    setLoadingDetail(true);
+    setDetailError(null);
+    setDetailData({ loading: true });
+    try {
+      const data = await resultApi.getMyResultDetail(entryId);
+      setDetailData(data);
+    } catch (err) {
+      setDetailError(err.message || 'Unable to load evaluation details.');
+      setDetailData(null);
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
   useEffect(() => {
     fetchResults();
+    fetchGroupResults('ALL');
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'group-results') {
+      fetchGroupResults(academicYear);
+    }
+  }, [academicYear, activeTab]);
 
   const workspaces = summaryData?.workspaces || [];
   const flatResults = summaryData?.results || [];
-  const visibleWorkspaces =
-    selectedWorkspaceId === 'ALL'
-      ? workspaces
-      : workspaces.filter((w) => w.workspace_id === selectedWorkspaceId);
+  const overviewYears = Array.from(
+    new Set([
+      ...workspaces.map((w) => w.workspace_term).filter(Boolean),
+      ...(groupResultsData?.academic_years || []),
+    ])
+  );
+  const visibleWorkspaces = workspaces.filter((w) => {
+    if (selectedWorkspaceId !== 'ALL' && w.workspace_id !== selectedWorkspaceId) return false;
+    if (academicYear !== 'ALL' && w.workspace_term !== academicYear) return false;
+    return true;
+  });
 
   return (
     <div className="space-y-8 select-none">
@@ -55,13 +109,60 @@ export const ResultsView = () => {
         </div>
         <button
           type="button"
-          onClick={fetchResults}
+          onClick={() => {
+            fetchResults();
+            fetchGroupResults(academicYear);
+          }}
           disabled={loading}
           className="flex items-center gap-2 px-4 py-2 bg-vault-surface border border-vault-border/60 hover:border-teal-500/40 text-slate-200 text-xs rounded-xl font-sans transition-all disabled:opacity-50 self-start sm:self-auto"
         >
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
           <span>Refresh Results</span>
         </button>
+      </div>
+
+      {/* View Mode Tabs & Academic Year Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('overview')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+              activeTab === 'overview'
+                ? 'bg-accent-subtle text-accent border-accent-border font-semibold'
+                : 'bg-surface text-ink-secondary border-hairline hover:text-ink'
+            }`}
+          >
+            Results Overview
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('group-results')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+              activeTab === 'group-results'
+                ? 'bg-accent-subtle text-accent border-accent-border font-semibold'
+                : 'bg-surface text-ink-secondary border-hairline hover:text-ink'
+            }`}
+          >
+            Group-wise Results
+          </button>
+        </div>
+
+        {overviewYears.length > 0 && (
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] font-mono uppercase text-ink-muted">Academic Year:</label>
+            <select
+              value={academicYear}
+              onChange={(e) => setAcademicYear(e.target.value)}
+              className="bg-surface border border-hairline rounded-lg px-3 py-1.5 text-xs text-ink outline-none focus:border-accent"
+            >
+              <option value="ALL">All Years</option>
+              {overviewYears.map((yr) => (
+                <option key={yr} value={yr}>{yr}</option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {error && (
@@ -83,6 +184,104 @@ export const ResultsView = () => {
         </div>
       )}
 
+      {/* GROUP-WISE RESULTS TAB (Workspace -> Round -> Group -> Members -> Marks) */}
+      {activeTab === 'group-results' ? (
+        <div className="space-y-6">
+          {loadingGroups ? (
+            <div className="py-16 text-center text-xs font-sans text-ink-muted bg-surface border border-hairline rounded-xl">
+              Loading published group-wise results...
+            </div>
+          ) : (groupResultsData?.workspaces || []).length === 0 ? (
+            <div className="py-16 text-center border border-dashed border-hairline rounded-xl bg-surface p-6">
+              <Award size={28} className="mx-auto text-ink-muted mb-2" />
+              <h3 className="text-sm font-semibold text-ink">No Published Group Results Yet</h3>
+              <p className="text-xs text-ink-secondary mt-1">
+                Published group-wise evaluation marks will appear here once released by faculty.
+              </p>
+            </div>
+          ) : (
+            (groupResultsData?.workspaces || []).map((ws) => (
+              <section key={ws.workspace_id} className="bg-surface border border-hairline rounded-xl p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-3">
+                  <div>
+                    <div className="text-[11px] font-mono font-semibold text-accent">
+                      {ws.workspace_id} · {ws.term}
+                    </div>
+                    <h2 className="text-base font-semibold text-ink">{ws.workspace_name}</h2>
+                  </div>
+                </div>
+
+                {(ws.rounds || []).map((rnd) => (
+                  <div key={rnd.round_id} className="border border-hairline rounded-xl overflow-hidden">
+                    <div className="px-4 py-2.5 bg-subtle border-b border-hairline flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-ink">{rnd.round_title}</span>
+                        <span className="text-[11px] font-mono text-accent font-semibold">
+                          GROUP {String(rnd.group_id).padStart(2, '0')} — {rnd.group_name}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-mono text-ink-muted">
+                        Max Marks: {rnd.max_score}
+                      </span>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-sidebar border-b border-hairline text-ink-secondary font-mono text-[10px] uppercase">
+                          <tr>
+                            <th className="py-2.5 px-4">Roll Number</th>
+                            <th className="py-2.5 px-4">Student Name</th>
+                            <th className="py-2.5 px-4 text-right">Marks</th>
+                            <th className="py-2.5 px-4">Status</th>
+                            <th className="py-2.5 px-4 text-right">Details</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-hairline">
+                          {(rnd.members || []).map((mem) => (
+                            <tr key={mem.student_id} className={mem.is_self ? 'bg-accent-subtle/40' : 'hover:bg-subtle/40'}>
+                              <td className="py-2.5 px-4 font-mono font-medium text-ink">{mem.roll_number}</td>
+                              <td className="py-2.5 px-4 text-ink font-medium">
+                                {mem.student_name}
+                                {mem.is_self && (
+                                  <span className="ml-2 text-[10px] font-mono px-1.5 py-0.5 rounded bg-accent-subtle text-accent border border-accent-border">
+                                    You
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono font-semibold text-ink">
+                                {mem.score}/{mem.max_score}
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <span className="inline-flex px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-accent-subtle text-accent border border-accent-border">
+                                  {mem.status}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                {mem.is_self && mem.result_entry_id ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenDetail(mem.result_entry_id)}
+                                    className="px-2.5 py-1 text-[11px] font-medium rounded bg-[var(--accent-cta)] hover:bg-[var(--accent-cta-hover)] text-white dark:text-slate-950"
+                                  >
+                                    View Details
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] text-ink-muted">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ))}
+              </section>
+            ))
+          )}
+        </div>
+      ) : (
+        <>
       {/* Workspace Tab Filter */}
       {!loading && workspaces.length > 1 && (
         <div
@@ -375,6 +574,136 @@ export const ResultsView = () => {
               </section>
             );
           })}
+        </div>
+      )}
+        </>
+      )}
+
+      {/* Individual Evaluation Detail Modal */}
+      {(detailData || detailError) && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-surface border border-hairline rounded-xl w-full max-w-lg p-5 space-y-4 max-h-[88vh] overflow-y-auto">
+            {loadingDetail ? (
+              <div className="py-10 text-center text-xs text-ink-secondary">
+                Loading evaluation details...
+              </div>
+            ) : detailError ? (
+              <div className="space-y-3">
+                <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs">
+                  {detailError}
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailError(null);
+                      setDetailData(null);
+                    }}
+                    className="px-3 py-1.5 text-xs text-ink-secondary hover:text-ink"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-start justify-between border-b border-hairline pb-3">
+                  <div>
+                    <div className="text-[11px] font-mono text-accent">
+                      {detailData.workspace_id} · {detailData.workspace_name}
+                    </div>
+                    <h3 className="text-base font-semibold text-ink mt-0.5">{detailData.round_title}</h3>
+                    <div className="text-xs text-ink-secondary mt-0.5">
+                      GROUP {String(detailData.group_id).padStart(2, '0')} — {detailData.group_name} · {detailData.roll_number} ({detailData.student_name})
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDetailData(null)}
+                    className="text-xs text-ink-secondary hover:text-ink"
+                  >
+                    Close
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="p-3 rounded-lg bg-subtle border border-hairline">
+                    <div className="text-[10px] font-mono uppercase text-ink-muted">Final Score</div>
+                    <div className="text-lg font-mono font-bold text-ink mt-0.5">
+                      {detailData.score}/{detailData.max_score}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-subtle border border-hairline">
+                    <div className="text-[10px] font-mono uppercase text-ink-muted">Percentage</div>
+                    <div className="text-lg font-mono font-bold text-accent mt-0.5">
+                      {detailData.percentage}%
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-subtle border border-hairline">
+                    <div className="text-[10px] font-mono uppercase text-ink-muted">Published</div>
+                    <div className="text-xs font-mono text-ink mt-1">
+                      {detailData.published_at ? new Date(detailData.published_at).toLocaleDateString() : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                {detailData.components?.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-ink">Assessment Component Breakdown</div>
+                    <div className="divide-y divide-hairline border border-hairline rounded-lg overflow-hidden">
+                      {detailData.components.map((comp) => (
+                        <div key={comp.component_id} className="px-3 py-2 flex items-center justify-between text-xs bg-canvas">
+                          <div>
+                            <span className="font-medium text-ink">{comp.component_name}</span>
+                            <span className="ml-2 text-[10px] font-mono px-1.5 py-0.5 rounded bg-subtle text-ink-muted">
+                              {comp.assessment_type === 'GROUP_SHARED' ? 'Group-Shared' : 'Individual'}
+                            </span>
+                          </div>
+                          <span className="font-mono font-semibold text-ink">
+                            {comp.score !== null && comp.score !== undefined ? `${comp.score}/${comp.max_score}` : '—'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {detailData.feedback && (
+                  <div className="space-y-1">
+                    <div className="text-xs font-semibold text-ink">Faculty Feedback</div>
+                    <p className="text-xs text-ink-secondary p-3 rounded-lg bg-subtle border border-hairline">
+                      {detailData.feedback}
+                    </p>
+                  </div>
+                )}
+
+                {detailData.history?.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-ink">Correction & Publication History</div>
+                    <div className="space-y-1.5">
+                      {detailData.history.map((h, idx) => (
+                        <div key={idx} className="p-2.5 rounded-lg bg-subtle border border-hairline text-xs">
+                          <div className="flex justify-between font-mono text-[11px]">
+                            <span className="font-semibold text-accent">{h.event_type}</span>
+                            <span className="text-ink-muted">
+                              {h.timestamp ? new Date(h.timestamp).toLocaleString() : ''}
+                            </span>
+                          </div>
+                          <div className="text-ink-secondary mt-1">
+                            {h.old_score !== null && h.old_score !== undefined
+                              ? `${h.old_score} → ${h.new_score}`
+                              : `Published Score: ${h.new_score}`}
+                            {h.actor_name ? ` · by ${h.actor_name}` : ''}
+                          </div>
+                          {h.reason && <div className="text-ink-muted mt-0.5">{h.reason}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>

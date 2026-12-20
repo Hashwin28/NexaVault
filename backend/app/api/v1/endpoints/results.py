@@ -1,8 +1,8 @@
 import io
 import csv
 from datetime import datetime, timezone
-from typing import List, Tuple
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import List, Tuple, Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File
 from fastapi.responses import Response
 from sqlalchemy.orm import Session, joinedload
 from app.api.deps import get_db, get_current_student, get_current_staff
@@ -25,6 +25,26 @@ from app.schemas.result import (
     WorkspaceResultsSummaryStats,
     WorkspaceResultsResponse,
     PublishRoundResultsResponse,
+    AssessmentComponentSchema,
+    AssessmentComponentsUpdateRequest,
+    StaffResultsOverviewResponse,
+    RoundGroupResultsResponse,
+    RoundMarksBulkSaveRequest,
+    RoundMarksBulkSaveResponse,
+    RoundLifecycleActionRequest,
+    RoundLifecycleResponse,
+    StudentGroupResultsResponse,
+    StudentResultDetailResponse,
+)
+from app.services.results_service import (
+    get_staff_results_overview,
+    get_round_group_results,
+    configure_round_components,
+    save_round_marks,
+    import_round_marks_csv,
+    transition_round_lifecycle,
+    get_student_group_results,
+    get_student_result_detail,
 )
 from app.core.permissions import can_correct_result, can_access_workspace
 from app.services.audit_service import log_audit
@@ -114,12 +134,12 @@ def build_workspace_results(
         else None
     )
 
-    # 3. Enrolled groups in workspace
+    # 3. Enrolled groups in workspace (ordered by ascending Group ID)
     enrolled_groups = (
         db.query(WorkspaceGroup)
         .options(joinedload(WorkspaceGroup.group))
         .filter(WorkspaceGroup.workspace_id == workspace_id)
-        .order_by(WorkspaceGroup.id.asc())
+        .order_by(WorkspaceGroup.group_id.asc())
         .all()
     )
     group_ids = [eg.group_id for eg in enrolled_groups if eg.group and not eg.group.is_deleted]
@@ -196,6 +216,7 @@ def build_workspace_results(
                 released_count=released_cnt,
                 graded_count=graded_cnt,
                 total_count=0,
+                result_status=(r.result_status or ("PUBLISHED" if is_rel else "DRAFT")),
             )
         )
 
@@ -206,8 +227,14 @@ def build_workspace_results(
         .filter(GroupMembership.group_id.in_(group_ids))
         .all()
     )
-    # Order predictably by group sequence index then student full name
-    memberships.sort(key=lambda m: (group_num_by_id.get(m.group_id, 9999), m.user.full_name if m.user else ""))
+    # Order predictably by Group ID ASC, then Roll Number ASC
+    memberships.sort(
+        key=lambda m: (
+            m.group_id,
+            ((m.user.roll_number or m.user.email).lower() if m.user else ""),
+            m.user_id,
+        )
+    )
 
     students_list = []
     total_pct_sum = 0.0
@@ -898,6 +925,9 @@ def correct_result_score(
     db.add(correction)
 
     entry.score = payload.new_score
+    if round_obj and entry.is_released:
+        round_obj.result_status = "CORRECTED"
+        round_obj.updated_at = datetime.now(timezone.utc)
 
     ws_id = round_obj.workspace_id if round_obj else None
 
@@ -992,6 +1022,9 @@ def publish_round_results(
     for entry in unreleased:
         entry.is_released = True
         entry.released_at = now
+    if round_obj.result_status != "CORRECTED":
+        round_obj.result_status = "PUBLISHED"
+    round_obj.updated_at = now
 
     # Audit logging
     log_audit(
@@ -1084,6 +1117,10 @@ def publish_all_workspace_results(
     for entry in unreleased:
         entry.is_released = True
         entry.released_at = now
+    for r in rounds:
+        if r.result_status != "CORRECTED":
+            r.result_status = "PUBLISHED"
+        r.updated_at = now
 
     log_audit(
         db=db,
@@ -1120,3 +1157,133 @@ def publish_all_workspace_results(
         already_published=already_published,
         message=msg,
     )
+
+
+# --- STAFF RESULTS OVERVIEW, GROUP-WISE HIERARCHY, MARKS ENTRY & LIFECYCLE ---
+
+@router.get("/staff/overview", response_model=StaffResultsOverviewResponse)
+def get_staff_results_overview_endpoint(
+    academic_year: Optional[str] = Query(default=None),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    search: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Staff Results Overview: KPIs, academic year selector, and workspace evaluation records."""
+    return get_staff_results_overview(db, current_staff.id, academic_year, status_filter, search)
+
+
+@router.get("/workspace/{workspace_id}/rounds/{round_id}/groups", response_model=RoundGroupResultsResponse)
+def get_round_group_results_endpoint(
+    workspace_id: str,
+    round_id: int,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Group-wise results: Workspace -> Evaluation Round -> Group ID ASC -> Roll Number ASC."""
+    return get_round_group_results(db, workspace_id, round_id, current_staff.id)
+
+
+@router.put("/workspace/{workspace_id}/rounds/{round_id}/components", response_model=List[AssessmentComponentSchema])
+def configure_round_components_endpoint(
+    workspace_id: str,
+    round_id: int,
+    payload: AssessmentComponentsUpdateRequest,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Configure Individual and Group-Shared assessment components for a review round."""
+    return configure_round_components(db, workspace_id, round_id, current_staff.id, payload.components)
+
+
+@router.put("/workspace/{workspace_id}/rounds/{round_id}/marks", response_model=RoundMarksBulkSaveResponse)
+def save_round_marks_endpoint(
+    workspace_id: str,
+    round_id: int,
+    payload: RoundMarksBulkSaveRequest,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Bulk save / autosave individual and group-shared marks for a review round."""
+    return save_round_marks(db, workspace_id, round_id, current_staff.id, payload.entries)
+
+
+@router.post("/workspace/{workspace_id}/rounds/{round_id}/import-csv", response_model=RoundMarksBulkSaveResponse)
+async def import_round_marks_csv_endpoint(
+    workspace_id: str,
+    round_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Import marks from a CSV file matching roll_number or student_email."""
+    raw_bytes = await file.read()
+    try:
+        csv_text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        csv_text = raw_bytes.decode("latin-1")
+    return import_round_marks_csv(db, workspace_id, round_id, current_staff.id, csv_text)
+
+
+@router.post("/workspace/{workspace_id}/rounds/{round_id}/submit-review", response_model=RoundLifecycleResponse)
+def submit_round_for_review_endpoint(
+    workspace_id: str,
+    round_id: int,
+    payload: Optional[RoundLifecycleActionRequest] = None,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Submit completed round evaluations for review (Draft -> Under Review)."""
+    return transition_round_lifecycle(
+        db, workspace_id, round_id, current_staff.id, "SUBMIT_REVIEW", payload.notes if payload else None
+    )
+
+
+@router.post("/workspace/{workspace_id}/rounds/{round_id}/return-revision", response_model=RoundLifecycleResponse)
+def return_round_for_revision_endpoint(
+    workspace_id: str,
+    round_id: int,
+    payload: Optional[RoundLifecycleActionRequest] = None,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Return evaluations for revision (Under Review / Approved -> Draft)."""
+    return transition_round_lifecycle(
+        db, workspace_id, round_id, current_staff.id, "RETURN_REVISION", payload.notes if payload else None
+    )
+
+
+@router.post("/workspace/{workspace_id}/rounds/{round_id}/approve", response_model=RoundLifecycleResponse)
+def approve_round_results_endpoint(
+    workspace_id: str,
+    round_id: int,
+    payload: Optional[RoundLifecycleActionRequest] = None,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Approve reviewed evaluations (Under Review -> Approved). Does NOT auto-publish."""
+    return transition_round_lifecycle(
+        db, workspace_id, round_id, current_staff.id, "APPROVE", payload.notes if payload else None
+    )
+
+
+# --- STUDENT GROUP-WISE RESULTS & INDIVIDUAL DETAILS ---
+
+@router.get("/me/group-results", response_model=StudentGroupResultsResponse)
+def get_my_group_results_endpoint(
+    academic_year: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_student: User = Depends(get_current_student),
+):
+    """Published Workspace -> Evaluation Round -> Group -> Members -> Marks for student's active group."""
+    return get_student_group_results(db, current_student.id, academic_year)
+
+
+@router.get("/me/entry/{entry_id}", response_model=StudentResultDetailResponse)
+def get_my_result_detail_endpoint(
+    entry_id: int,
+    db: Session = Depends(get_db),
+    current_student: User = Depends(get_current_student),
+):
+    """Individual published evaluation detail with component breakdown and correction history."""
+    return get_student_result_detail(db, entry_id, current_student.id)

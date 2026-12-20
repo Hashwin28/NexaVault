@@ -21,10 +21,18 @@ class ReviewRound(Base):
     is_open = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     weight = Column(Numeric(5, 2), default=20.0, nullable=True)
+    result_status = Column(String(30), default="DRAFT", server_default="DRAFT", nullable=False, index=True)  # DRAFT, UNDER_REVIEW, APPROVED, PUBLISHED, CORRECTED
+    submitted_for_review_at = Column(DateTime(timezone=True), nullable=True)
+    approved_at = Column(DateTime(timezone=True), nullable=True)
+    approved_by_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    review_notes = Column(Text, nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
 
     workspace = relationship("Workspace", back_populates="review_rounds")
+    approved_by = relationship("User", foreign_keys=[approved_by_id])
     submissions = relationship("Submission", back_populates="round", cascade="all, delete-orphan")
     results = relationship("ResultEntry", back_populates="round", cascade="all, delete-orphan")
+    components = relationship("AssessmentComponent", back_populates="round", cascade="all, delete-orphan", order_by="AssessmentComponent.order_index")
 
     __table_args__ = (
         CheckConstraint("max_score >= 1.0", name="chk_round_max_score_positive"),
@@ -115,6 +123,7 @@ class ResultEntry(Base):
     review = relationship("Review", back_populates="result_entries")
     student = relationship("User")
     round = relationship("ReviewRound", back_populates="results")
+    component_scores = relationship("ComponentScore", back_populates="result_entry", cascade="all, delete-orphan")
 
     __table_args__ = (
         UniqueConstraint("review_id", "student_id", name="uq_review_student_result"),
@@ -140,3 +149,40 @@ class ResultCorrection(Base):
 
     def __repr__(self):
         return f"<ResultCorrection id={self.id} result_entry_id={self.result_entry_id} old={self.old_score} new={self.new_score}>"
+
+
+class AssessmentComponent(Base):
+    __tablename__ = "assessment_components"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    round_id = Column(Integer, ForeignKey("review_rounds.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(150), nullable=False)
+    max_score = Column(Numeric(6, 2), nullable=False)
+    assessment_type = Column(String(30), default="INDIVIDUAL", server_default="INDIVIDUAL", nullable=False)  # "INDIVIDUAL" | "GROUP_SHARED"
+    order_index = Column(Integer, default=1, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    round = relationship("ReviewRound", back_populates="components")
+    scores = relationship("ComponentScore", back_populates="component", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        CheckConstraint("max_score > 0", name="chk_component_max_score_positive"),
+    )
+
+
+class ComponentScore(Base):
+    __tablename__ = "component_scores"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    result_entry_id = Column(Integer, ForeignKey("result_entries.id", ondelete="CASCADE"), nullable=False, index=True)
+    component_id = Column(Integer, ForeignKey("assessment_components.id", ondelete="CASCADE"), nullable=False, index=True)
+    score = Column(Numeric(6, 2), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
+
+    result_entry = relationship("ResultEntry", back_populates="component_scores")
+    component = relationship("AssessmentComponent", back_populates="scores")
+
+    __table_args__ = (
+        UniqueConstraint("result_entry_id", "component_id", name="uq_result_entry_component"),
+        CheckConstraint("score >= 0", name="chk_component_score_non_negative"),
+    )

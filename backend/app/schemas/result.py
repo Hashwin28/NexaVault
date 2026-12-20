@@ -111,6 +111,7 @@ class RoundColumnHeader(BaseModel):
     released_count: int = 0
     graded_count: int = 0
     total_count: int = 0
+    result_status: str = "DRAFT"
 
 class StudentRoundScoreDetail(BaseModel):
     round_id: int
@@ -176,3 +177,188 @@ class WorkspaceResultsResponse(BaseModel):
     rounds: List[RoundColumnHeader]
     students: List[WorkspaceStudentResultItem]
     summary: WorkspaceResultsSummaryStats
+
+
+# --- COMPLETE RESULTS MODULE SCHEMAS (STAFF & STUDENT) ---
+
+class AssessmentComponentSchema(BaseModel):
+    id: Optional[int] = None
+    name: str
+    max_score: float
+    assessment_type: str = "INDIVIDUAL"  # "INDIVIDUAL" | "GROUP_SHARED"
+    order_index: int = 1
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssessmentComponentsUpdateRequest(BaseModel):
+    components: List[AssessmentComponentSchema]
+
+
+class ComponentScoreDetail(BaseModel):
+    component_id: int
+    component_name: str
+    assessment_type: str  # "INDIVIDUAL" | "GROUP_SHARED"
+    max_score: float
+    score: Optional[float] = None
+
+
+class StaffResultsOverviewKPI(BaseModel):
+    active_rounds: int
+    pending_evaluations: int
+    approved_results: int
+    published_results: int
+
+
+class StaffWorkspaceRoundRecord(BaseModel):
+    workspace_id: str
+    workspace_name: str
+    term: str
+    round_id: int
+    round_title: str
+    round_order: int
+    max_score: float
+    groups_count: int
+    students_count: int
+    evaluated_count: int
+    evaluation_progress: float
+    result_status: str  # "DRAFT" | "UNDER_REVIEW" | "APPROVED" | "PUBLISHED" | "CORRECTED"
+    last_updated: Optional[datetime] = None
+
+
+class StaffResultsOverviewResponse(BaseModel):
+    academic_years: List[str] = []
+    kpis: StaffResultsOverviewKPI
+    records: List[StaffWorkspaceRoundRecord] = []
+
+
+class GroupStudentResultRow(BaseModel):
+    student_id: int
+    roll_number: str
+    student_name: str
+    student_email: str
+    result_entry_id: Optional[int] = None
+    score: Optional[float] = None
+    max_score: float
+    percentage: Optional[float] = None
+    feedback: Optional[str] = None
+    status: str  # "DRAFT" | "UNDER_REVIEW" | "APPROVED" | "PUBLISHED" | "CORRECTED" | "MISSING"
+    is_released: bool = False
+    released_at: Optional[datetime] = None
+    component_scores: List[ComponentScoreDetail] = []
+    history: List[ResultHistoryItem] = []
+
+
+class WorkspaceGroupResultSection(BaseModel):
+    group_id: int
+    group_code: str
+    group_name: str
+    project_id: Optional[int] = None
+    project_title: str
+    member_count: int
+    students: List[GroupStudentResultRow] = []
+
+
+class RoundGroupResultsResponse(BaseModel):
+    workspace_id: str
+    workspace_name: str
+    term: str
+    round_id: int
+    round_title: str
+    max_score: float
+    result_status: str
+    review_notes: Optional[str] = None
+    approved_by_name: Optional[str] = None
+    approved_at: Optional[datetime] = None
+    components: List[AssessmentComponentSchema] = []
+    groups: List[WorkspaceGroupResultSection] = []
+
+
+class StudentMarkInput(BaseModel):
+    student_id: int
+    score: Optional[float] = None
+    feedback: Optional[str] = None
+    component_scores: Optional[Dict[int, Optional[float]]] = None
+
+
+class RoundMarksBulkSaveRequest(BaseModel):
+    entries: List[StudentMarkInput]
+
+
+class RoundMarksBulkSaveResponse(BaseModel):
+    saved_count: int
+    missing_count: int
+    errors: List[str] = []
+    message: str
+
+
+class RoundLifecycleActionRequest(BaseModel):
+    notes: Optional[str] = None
+
+
+class RoundLifecycleResponse(BaseModel):
+    workspace_id: str
+    round_id: int
+    result_status: str
+    message: str
+
+
+class StudentGroupMemberResultRow(BaseModel):
+    student_id: int
+    roll_number: str
+    student_name: str
+    result_entry_id: Optional[int] = None
+    score: Optional[float] = None
+    max_score: float
+    percentage: Optional[float] = None
+    status: str
+    is_self: bool = False
+
+
+class StudentGroupRoundSection(BaseModel):
+    round_id: int
+    round_title: str
+    round_order: int
+    max_score: float
+    released_at: Optional[datetime] = None
+    group_id: int
+    group_code: str
+    group_name: str
+    project_title: str
+    members: List[StudentGroupMemberResultRow] = []
+
+
+class StudentGroupWorkspaceSection(BaseModel):
+    workspace_id: str
+    workspace_name: str
+    term: str
+    rounds: List[StudentGroupRoundSection] = []
+
+
+class StudentGroupResultsResponse(BaseModel):
+    academic_years: List[str] = []
+    workspaces: List[StudentGroupWorkspaceSection] = []
+
+
+class StudentResultDetailResponse(BaseModel):
+    result_entry_id: int
+    workspace_id: str
+    workspace_name: str
+    term: str
+    round_id: int
+    round_title: str
+    group_id: int
+    group_code: str
+    group_name: str
+    student_id: int
+    roll_number: str
+    student_name: str
+    score: float
+    max_score: float
+    percentage: float
+    status: str
+    published_at: Optional[datetime] = None
+    feedback: Optional[str] = None
+    reviewer_name: Optional[str] = None
+    components: List[ComponentScoreDetail] = []
+    history: List[ResultHistoryItem] = []
