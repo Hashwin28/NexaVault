@@ -61,6 +61,10 @@ def get_current_user(
     if token_role and token_role.lower() != user.role.lower():
         raise credentials_exception
 
+    # Session invalidation check: if token_version claim is present, ensure it matches DB
+    if "tv" in payload and payload.get("tv") != user.token_version:
+        raise credentials_exception
+
     return user
 
 def get_optional_current_user(
@@ -82,6 +86,8 @@ def get_optional_current_user(
             return None
         token_role = payload.get("role")
         if token_role and token_role.lower() != user.role.lower():
+            return None
+        if "tv" in payload and payload.get("tv") != user.token_version:
             return None
         return user
     except Exception:
@@ -131,8 +137,8 @@ def get_current_admin(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> User:
-    """Verifies that the authenticated user has the 'administrator' role."""
-    if current_user.role.lower() != "administrator":
+    """Verifies that the authenticated user has the 'administrator' or 'platform_admin' role."""
+    if current_user.role.lower() not in ("administrator", "platform_admin"):
         try:
             from app.services.audit_service import log_audit_event
             log_audit_event(

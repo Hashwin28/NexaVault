@@ -26,6 +26,7 @@ class User(Base):
     github_username = Column(String(100), unique=True, nullable=True, index=True)  # Verified GitHub login
     github_user_id = Column(BigInteger, unique=True, nullable=True, index=True)  # Stable GitHub numeric user ID
     is_active = Column(Boolean, default=True, nullable=False)
+    token_version = Column(Integer, default=0, server_default="0", nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     # Relationship to membership
@@ -40,6 +41,9 @@ class RefreshToken(Base):
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     token_hash = Column(String(255), unique=True, nullable=False, index=True)
+    family_id = Column(String(64), nullable=False, index=True)
+    replaced_by_hash = Column(String(255), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 

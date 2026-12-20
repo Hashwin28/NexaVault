@@ -1,0 +1,59 @@
+services:
+  db_staging:
+    image: postgres:16-alpine
+    container_name: nexavault-db-staging
+    environment:
+      POSTGRES_USER: ${STAGING_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${STAGING_POSTGRES_PASSWORD:-change_me_staging_db_password}
+      POSTGRES_DB: ${STAGING_POSTGRES_DB:-nexavault_staging}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_staging_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${STAGING_POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend_staging:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nexavault-backend-staging
+    environment:
+      ENVIRONMENT: staging
+      BUILDING_MODE: ${BUILDING_MODE:-false}
+      DATABASE_URL: ${STAGING_DATABASE_URL:-postgresql://postgres:change_me_staging_db_password@db_staging:5432/nexavault_staging}
+      JWT_SECRET: ${STAGING_JWT_SECRET:?STAGING_JWT_SECRET must be set (min 32 chars)}
+      CORS_ORIGINS: ${STAGING_CORS_ORIGINS:-["http://localhost:3001","http://127.0.0.1:3001"]}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      RELEASE_VERSION: ${RELEASE_VERSION:-staging}
+      SENTRY_DSN: ${STAGING_SENTRY_DSN:-}
+      SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0.2}
+      GITHUB_API_TOKEN: ${GITHUB_API_TOKEN:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+    ports:
+      - "8001:8000"
+    depends_on:
+      db_staging:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  frontend_staging:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: nexavault-frontend-staging
+    ports:
+      - "3001:80"
+    depends_on:
+      backend_staging:
+        condition: service_healthy
+
+volumes:
+  postgres_staging_data:

@@ -228,7 +228,17 @@ def test_staff_domain_comprehensive(db_session: Session):
     assert resp.json()["verdict"] == "REVISION_REQUESTED"
 
     # Student submits new version (v2)
-    sub_resp2 = client.post(f"/api/v1/projects/{proj.id}/submissions/{round1_id}", json={"notes": "V2 Memory Leaks Fixed", "link": "https://github.com/..."}, headers=headers_s1)
+    sub_resp2 = client.post(f"/api/v1/projects/{proj.id}/submissions/{round1_id}", json={
+        "notes": "V2 Memory Leaks Fixed",
+        "link": "https://github.com/...",
+        "changelog": "Fixed memory leaks and updated benchmark tests.",
+        "readiness_checklist": {
+            "addressed_feedback": True,
+            "links_accessible": True,
+            "commit_up_to_date": True,
+            "changes_summarized": True,
+        },
+    }, headers=headers_s1)
     assert sub_resp2.status_code == 201
     v2_id = sub_resp2.json()["latest_version"]["id"]
 

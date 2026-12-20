@@ -111,19 +111,20 @@ def get_activity_feed(
     # 7. Time range / Date range filter
     query = apply_time_range_filter(query, time_range, start_date, end_date)
 
-    # 8. Full-text search
+    # 8. Full-text search (escape LIKE wildcards to prevent wildcard DoS)
     if search and search.strip():
-        pattern = f"%{search.strip()}%"
+        escaped = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
         query = query.outerjoin(User, AuditLog.actor_id == User.id)
         query = query.filter(
             or_(
-                AuditLog.action_name.ilike(pattern),
-                AuditLog.action_type.ilike(pattern),
-                AuditLog.description.ilike(pattern),
-                AuditLog.resource_name.ilike(pattern),
-                AuditLog.workspace_id.ilike(pattern),
-                User.full_name.ilike(pattern),
-                User.email.ilike(pattern),
+                AuditLog.action_name.ilike(pattern, escape="\\"),
+                AuditLog.action_type.ilike(pattern, escape="\\"),
+                AuditLog.description.ilike(pattern, escape="\\"),
+                AuditLog.resource_name.ilike(pattern, escape="\\"),
+                AuditLog.workspace_id.ilike(pattern, escape="\\"),
+                User.full_name.ilike(pattern, escape="\\"),
+                User.email.ilike(pattern, escape="\\"),
             )
         )
 
@@ -298,7 +299,7 @@ def get_audit_logs(
     - Staff sees events from managed workspaces and global security events.
     - Students see events they authored and events belonging to their enrolled workspace/group.
     """
-    if current_user.role.lower() == "staff":
+    if current_user.role.lower() in ("staff", "teacher"):
         managed_ws_ids = get_staff_managed_workspaces(db, current_user.id)
         if not managed_ws_ids:
             return []

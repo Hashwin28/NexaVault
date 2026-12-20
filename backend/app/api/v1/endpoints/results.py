@@ -464,6 +464,16 @@ def get_workspace_results_dashboard(
         summary=summary,
     )
 
+def _sanitize_csv_cell(value) -> str:
+    """Prevent CSV formula injection (DDE/Excel/Calc) by prefixing dangerous leading characters."""
+    if value is None:
+        return ""
+    text = str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
 @router.get("/workspace/{workspace_id}/export-csv")
 def export_workspace_results_csv(
     workspace_id: str,
@@ -504,7 +514,7 @@ def export_workspace_results_csv(
         "Review Completion Status",
         "Final Result Status",
     ])
-    writer.writerow(headers)
+    writer.writerow([_sanitize_csv_cell(h) for h in headers])
 
     # Student Data Rows (One row per student)
     # Group rows so that the group metadata appears on the first student of the group,
@@ -566,7 +576,7 @@ def export_workspace_results_csv(
                 s.review_completion_status,
                 s.final_result_status,
             ])
-        writer.writerow(row)
+        writer.writerow([_sanitize_csv_cell(cell) for cell in row])
 
     # Prepend UTF-8 BOM for Excel / universal spreadsheet compatibility
     csv_bytes = ("\ufeff" + output.getvalue()).encode("utf-8")
@@ -1217,7 +1227,18 @@ async def import_round_marks_csv_endpoint(
     current_staff: User = Depends(get_current_staff),
 ):
     """Import marks from a CSV file matching roll_number or student_email."""
-    raw_bytes = await file.read()
+    if file.filename and not file.filename.lower().endswith(".csv"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only .csv files are accepted for marks import.",
+        )
+    max_csv_bytes = 2 * 1024 * 1024
+    raw_bytes = await file.read(max_csv_bytes + 1)
+    if len(raw_bytes) > max_csv_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CSV file exceeds maximum allowed size of 2 MB.",
+        )
     try:
         csv_text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:

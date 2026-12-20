@@ -38,6 +38,8 @@ from app.schemas.github import (
     GithubLinkResponse,
     GithubCommitResponse,
 )
+from app.core.config import settings
+from app.core.rate_limit import get_real_client_ip, limiter
 from app.core.permissions import (
     can_access_project,
     can_create_project,
@@ -350,7 +352,7 @@ def _require_project_thread_participant(db: Session, current_user: User, project
 
     role = (current_user.role or "").lower()
     if role == "student":
-        allowed = is_user_group_member(db, current_user.id, project.group_id)
+        allowed = can_access_project(db, current_user.id, project)
     elif role in ("staff", "teacher"):
         allowed = is_workspace_staff(db, current_user.id, project.workspace_id)
     else:
@@ -763,7 +765,7 @@ def link_project_github_repo(
     Restricted to current group members.
     """
     project = db.query(Project).filter(Project.id == project_id).first()
-    if not project or not is_user_group_member(db, current_student.id, project.group_id):
+    if not project or not can_access_project(db, current_student.id, project):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Project not found or access denied."
@@ -827,6 +829,7 @@ def link_project_github_repo(
     return _to_github_link_response(link_obj)
 
 @router.post("/{project_id}/github/sync", response_model=GithubLinkResponse)
+@limiter.limit("10/minute")
 def sync_project_github_repo(
     project_id: int,
     request: Request,
@@ -869,7 +872,7 @@ def unlink_project_github_repo(
     Restricted to current group members.
     """
     project = db.query(Project).filter(Project.id == project_id).first()
-    if not project or not is_user_group_member(db, current_student.id, project.group_id):
+    if not project or not can_access_project(db, current_student.id, project):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Project not found or access denied."
@@ -963,11 +966,6 @@ def update_project_research_flag(
         project.research_flagged_by = current_user.id
         action_detail = f"Flagged project for research as {new_flag}"
 
-    db.commit()
-    db.refresh(project)
-
-    invalidate_project(project_id, project.workspace_id)
-
     log_audit(
         db=db,
         action_type="project_research_flag_updated",
@@ -982,6 +980,11 @@ def update_project_research_flag(
             "summary": action_detail,
         },
     )
+
+    db.commit()
+    db.refresh(project)
+
+    invalidate_project(project_id, project.workspace_id)
 
     return build_project_response(project, db)
 
@@ -1052,77 +1055,6 @@ def update_project_progress_endpoint(
     data = get_project_progress_details(db, project_id)
     return ProjectProgressResponse(**data)
 
-
-@router.patch("/{project_id}/research-flag", response_model=ProjectResponse)
-def update_project_research_flag(
-    project_id: int,
-    payload: ProjectResearchFlagUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """
-    Faculty/Staff research classification endpoint.
-    Allows assigned workspace staff or superadmin to flag a project as
-    CONFERENCE_PAPER, JOURNAL_PAPER, or PATENT, or clear the flag (null).
-    """
-    project = (
-        db.query(Project)
-        .options(
-            joinedload(Project.workspace),
-            joinedload(Project.group),
-            joinedload(Project.github_link),
-            joinedload(Project.research_flagger),
-        )
-        .filter(Project.id == project_id)
-        .first()
-    )
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found.",
-        )
-
-    if not (is_workspace_staff(db, current_user.id, project.workspace_id) or current_user.role == "SUPERADMIN"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only assigned workspace faculty/staff or superadmin can update project research flags.",
-        )
-
-    old_flag = project.research_flag
-    new_flag = payload.research_flag
-
-    if new_flag is None:
-        project.research_flag = None
-        project.research_flagged_at = None
-        project.research_flagged_by = None
-        action_detail = "Cleared research classification flag"
-    else:
-        project.research_flag = new_flag
-        project.research_flagged_at = datetime.now(timezone.utc)
-        project.research_flagged_by = current_user.id
-        action_detail = f"Flagged project for research as {new_flag}"
-
-    db.commit()
-    db.refresh(project)
-
-    invalidate_project(project_id, project.workspace_id)
-
-    log_audit(
-        db=db,
-        action_type="project_research_flag_updated",
-        entity_type="project",
-        actor_id=current_user.id,
-        entity_id=project_id,
-        workspace_id=project.workspace_id,
-        new_value={
-            "project_name": project.name,
-            "old_research_flag": old_flag,
-            "new_research_flag": project.research_flag,
-            "summary": action_detail,
-        },
-    )
-
-    return build_project_response(project, db)
 
 @router.get("/{project_id}/reviews", response_model=ProjectReviewsResponse)
 def get_project_reviews_endpoint(

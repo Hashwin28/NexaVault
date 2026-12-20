@@ -17,8 +17,19 @@ if BACKEND_DIR not in sys.path:
 os.environ.setdefault("BUILDING_MODE", "false")
 
 from app.core.config import settings
+from app.core.rate_limit import limiter
 
 
 @pytest.fixture(autouse=True)
 def _disable_building_mode_by_default(monkeypatch):
     monkeypatch.setattr(settings, "BUILDING_MODE", False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_rate_limit_by_default(monkeypatch):
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", False)
+    monkeypatch.setattr(limiter, "enabled", False)
+    try:
+        limiter._storage.reset()
+    except Exception:
+        pass

@@ -7,6 +7,42 @@
 
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 
+let activeRefreshPromise = null;
+
+async function refreshAccessToken() {
+  if (activeRefreshPromise) {
+    return activeRefreshPromise;
+  }
+  activeRefreshPromise = (async () => {
+    try {
+      const storedRefresh = typeof window !== 'undefined' ? sessionStorage.getItem('nexavault_refresh_token') : null;
+      const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: storedRefresh ? JSON.stringify({ refresh_token: storedRefresh }) : JSON.stringify({}),
+      });
+      if (!res.ok) {
+        return null;
+      }
+      const data = await res.json();
+      if (data?.access_token && typeof window !== 'undefined') {
+        localStorage.setItem('nexavault_jwt_token', data.access_token);
+        if (data.refresh_token) {
+          sessionStorage.setItem('nexavault_refresh_token', data.refresh_token);
+        }
+        return data.access_token;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+  return activeRefreshPromise;
+}
+
 // Global slow-request event helpers for UI status indicators
 function notifySlowRequest(isSlow) {
   if (typeof window !== 'undefined') {
@@ -40,6 +76,7 @@ export async function apiRequest(endpoint, options = {}, retries = 0) {
 
   const config = {
     ...options,
+    credentials: options.credentials || 'include',
     headers,
   };
 
@@ -85,6 +122,23 @@ export async function apiRequest(endpoint, options = {}, retries = 0) {
     await new Promise((res) => setTimeout(res, (retries + 1) * 2000));
     notifySlowRequest(false);
     return apiRequest(endpoint, options, retries + 1);
+  }
+
+  // Attempt single-flight refresh token rotation on 401 for protected endpoints
+  const isAuthBypassEndpoint =
+    endpoint.startsWith('/auth/login') ||
+    endpoint.startsWith('/auth/register') ||
+    endpoint.startsWith('/auth/refresh') ||
+    endpoint.startsWith('/auth/logout');
+  if (response.status === 401 && !options._isRetry && !isAuthBypassEndpoint) {
+    const newAccessToken = await refreshAccessToken();
+    if (newAccessToken) {
+      const retryHeaders = {
+        ...(options.headers || {}),
+        Authorization: `Bearer ${newAccessToken}`,
+      };
+      return apiRequest(endpoint, { ...options, headers: retryHeaders, _isRetry: true }, retries);
+    }
   }
 
   // Safe response parsing that will not crash if Render/Vercel returns an HTML error page

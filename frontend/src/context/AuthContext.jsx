@@ -35,7 +35,7 @@ export const AuthProvider = ({ children }) => {
         try {
           const userData = await authApi.getMe(storedToken);
           setUser(userData);
-          setToken(storedToken);
+          setToken(localStorage.getItem('nexavault_jwt_token'));
         } catch (err) {
           console.warn('Session verification failed:', err.message);
           // Only clear stored token when the server explicitly rejects credentials/account
@@ -65,6 +65,9 @@ export const AuthProvider = ({ children }) => {
     try {
       const res = await authApi.login(email, password);
       localStorage.setItem('nexavault_jwt_token', res.access_token);
+      if (res.refresh_token) {
+        sessionStorage.setItem('nexavault_refresh_token', res.refresh_token);
+      }
       setToken(res.access_token);
       setUser(res.user);
       return res.user;
@@ -85,6 +88,9 @@ export const AuthProvider = ({ children }) => {
     try {
       const res = await authApi.register(email, password, fullName, role);
       localStorage.setItem('nexavault_jwt_token', res.access_token);
+      if (res.refresh_token) {
+        sessionStorage.setItem('nexavault_refresh_token', res.refresh_token);
+      }
       setToken(res.access_token);
       setUser(res.user);
       return res.user;
@@ -95,7 +101,12 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logout = () => {
+    const refreshToken = typeof window !== 'undefined' ? sessionStorage.getItem('nexavault_refresh_token') : null;
+    void authApi.logout(refreshToken);
     localStorage.removeItem('nexavault_jwt_token');
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('nexavault_refresh_token');
+    }
     setToken(null);
     setUser(null);
     setError(null);

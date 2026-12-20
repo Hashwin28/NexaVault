@@ -373,6 +373,13 @@ def test_e2e_workflow_03_to_07_submissions_review_and_feedback(e2e_env, db_sessi
         "notes": "Added randomized election timeouts to prevent split votes.",
         "link": "https://drive.google.com/open?id=test2",
         "github_commit_sha": "b2c3d4e5f6789012345678901234567890abcdef",
+        "changelog": "Added randomized election timeouts to prevent split votes.",
+        "readiness_checklist": {
+            "addressed_feedback": True,
+            "links_accessible": True,
+            "commit_up_to_date": True,
+            "changes_summarized": True,
+        },
         "is_draft": False
     }, headers=s1_headers)
     assert v2_resp.status_code == 201

@@ -1,22 +1,32 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, HTTPException, status
+from fastapi import APIRouter, Depends, Query, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, String
 from app.api.deps import get_db, get_current_user
+from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceStaff, WorkspaceGroup
 from app.models.group import Group, GroupMembership
 from app.models.project import Project
 from app.models.review import Submission, SubmissionVersion
 from app.schemas.search import SmartSearchResponse
-from app.core.permissions import get_user_active_group, get_admin_workspace_ids
+from app.core.permissions import get_user_active_group, get_admin_workspace_ids, is_platform_admin
 
 router = APIRouter(prefix="/search", tags=["Smart Search"])
 
+
+def _escape_like(raw: str) -> str:
+    """Escape SQL LIKE/ILIKE wildcards (%, _, \\) to prevent wildcard abuse."""
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @router.get("", response_model=SmartSearchResponse)
 @router.get("/", response_model=SmartSearchResponse)
+@limiter.limit(settings.RATE_LIMIT_SEARCH)
 def smart_search(
-    q: str = Query(..., min_length=1, description="Search term"),
+    request: Request,
+    q: str = Query(..., min_length=1, max_length=120, description="Search term"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -27,7 +37,7 @@ def smart_search(
     - Excludes Group Codes and Workspace IDs from searchable text and responses.
     - Safe limit of 50 items per category.
     """
-    term = f"%{q.strip()}%"
+    term = f"%{_escape_like(q.strip())}%"
 
     if current_user.role.lower() == "staff":
         # Find authorized workspaces for this staff member
@@ -53,9 +63,9 @@ def smart_search(
             .filter(
                 Workspace.id.in_(ws_ids),
                 or_(
-                    Workspace.name.ilike(term),
-                    Workspace.description.ilike(term),
-                    Workspace.term.ilike(term),
+                    Workspace.name.ilike(term, escape="\\"),
+                    Workspace.description.ilike(term, escape="\\"),
+                    Workspace.term.ilike(term, escape="\\"),
                 )
             )
             .limit(50)
@@ -73,7 +83,7 @@ def smart_search(
             .filter(
                 WorkspaceGroup.workspace_id.in_(ws_ids),
                 Group.is_deleted == False,
-                Group.name.ilike(term),
+                Group.name.ilike(term, escape="\\"),
             )
             .limit(50)
             .all()
@@ -89,8 +99,8 @@ def smart_search(
             .filter(
                 Project.workspace_id.in_(ws_ids),
                 or_(
-                    Project.name.ilike(term),
-                    Project.description.ilike(term),
+                    Project.name.ilike(term, escape="\\"),
+                    Project.description.ilike(term, escape="\\"),
                 )
             )
             .limit(50)
@@ -109,9 +119,9 @@ def smart_search(
             .filter(
                 Project.workspace_id.in_(ws_ids),
                 or_(
-                    SubmissionVersion.notes.ilike(term),
-                    SubmissionVersion.link.ilike(term),
-                    SubmissionVersion.github_commit_sha.ilike(term),
+                    SubmissionVersion.notes.ilike(term, escape="\\"),
+                    SubmissionVersion.link.ilike(term, escape="\\"),
+                    SubmissionVersion.github_commit_sha.ilike(term, escape="\\"),
                 )
             )
             .limit(50)
@@ -141,8 +151,8 @@ def smart_search(
                 WorkspaceGroup.workspace_id.in_(ws_ids),
                 User.role.ilike("student"),
                 or_(
-                    User.full_name.ilike(term),
-                    User.email.ilike(term),
+                    User.full_name.ilike(term, escape="\\"),
+                    User.email.ilike(term, escape="\\"),
                 )
             )
             .distinct()
@@ -163,7 +173,7 @@ def smart_search(
             students=student_results,
         )
 
-    if current_user.role.lower() == "administrator":
+    if is_platform_admin(current_user) or current_user.role.lower() == "administrator":
         ws_ids = set(get_admin_workspace_ids(db, current_user))
         if not ws_ids:
             return SmartSearchResponse(
@@ -181,9 +191,9 @@ def smart_search(
             .filter(
                 Workspace.id.in_(ws_ids),
                 or_(
-                    Workspace.name.ilike(term),
-                    Workspace.description.ilike(term),
-                    Workspace.term.ilike(term),
+                    Workspace.name.ilike(term, escape="\\"),
+                    Workspace.description.ilike(term, escape="\\"),
+                    Workspace.term.ilike(term, escape="\\"),
                 )
             )
             .limit(50)
@@ -201,7 +211,7 @@ def smart_search(
             .filter(
                 WorkspaceGroup.workspace_id.in_(ws_ids),
                 Group.is_deleted == False,
-                Group.name.ilike(term),
+                Group.name.ilike(term, escape="\\"),
             )
             .distinct()
             .limit(50)
@@ -218,8 +228,8 @@ def smart_search(
             .filter(
                 Project.workspace_id.in_(ws_ids),
                 or_(
-                    Project.name.ilike(term),
-                    Project.description.ilike(term),
+                    Project.name.ilike(term, escape="\\"),
+                    Project.description.ilike(term, escape="\\"),
                 )
             )
             .limit(50)
@@ -239,9 +249,9 @@ def smart_search(
             .filter(
                 Submission.project_id.in_(project_ids_subq),
                 or_(
-                    SubmissionVersion.notes.ilike(term),
-                    SubmissionVersion.link.ilike(term),
-                    Project.name.ilike(term),
+                    SubmissionVersion.notes.ilike(term, escape="\\"),
+                    SubmissionVersion.link.ilike(term, escape="\\"),
+                    Project.name.ilike(term, escape="\\"),
                 )
             )
             .limit(50)
@@ -272,9 +282,9 @@ def smart_search(
                 GroupMembership.group_id.in_(enrolled_group_ids),
                 User.role == "student",
                 or_(
-                    User.full_name.ilike(term),
-                    User.email.ilike(term),
-                    User.roll_number.ilike(term),
+                    User.full_name.ilike(term, escape="\\"),
+                    User.email.ilike(term, escape="\\"),
+                    User.roll_number.ilike(term, escape="\\"),
                 )
             )
             .distinct()
@@ -322,9 +332,9 @@ def smart_search(
         .filter(
             Workspace.id.in_(enrolled_ws_ids),
             or_(
-                Workspace.name.ilike(term),
-                Workspace.description.ilike(term),
-                Workspace.term.ilike(term),
+                Workspace.name.ilike(term, escape="\\"),
+                Workspace.description.ilike(term, escape="\\"),
+                Workspace.term.ilike(term, escape="\\"),
             )
         )
         .limit(50)
@@ -346,8 +356,8 @@ def smart_search(
         .filter(
             Project.group_id == active_group.id,
             or_(
-                Project.name.ilike(term),
-                Project.description.ilike(term),
+                Project.name.ilike(term, escape="\\"),
+                Project.description.ilike(term, escape="\\"),
             )
         )
         .limit(50)
@@ -367,9 +377,9 @@ def smart_search(
             .filter(
                 Submission.project_id.in_(project_ids),
                 or_(
-                    SubmissionVersion.notes.ilike(term),
-                    SubmissionVersion.link.ilike(term),
-                    SubmissionVersion.github_commit_sha.ilike(term),
+                    SubmissionVersion.notes.ilike(term, escape="\\"),
+                    SubmissionVersion.link.ilike(term, escape="\\"),
+                    SubmissionVersion.github_commit_sha.ilike(term, escape="\\"),
                 )
             )
             .limit(50)

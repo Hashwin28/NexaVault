@@ -2,19 +2,21 @@ import os
 import math
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Any, Dict
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Header
+from fastapi import APIRouter, Depends, HTTPException, Request, status, Query, Header
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, or_
 
 from app.api.deps import get_db, get_current_admin, get_optional_current_user
-from app.models.user import User
+from app.core.config import settings
+from app.core.rate_limit import get_real_client_ip, limiter
+from app.models.user import RefreshToken, User
 from app.models.workspace import Workspace, WorkspaceStaff, WorkspaceGroup, WorkspaceNotice
 from app.models.group import Group, GroupMembership
 from app.models.project import Project, ProjectUpdate
 from app.models.review import ReviewRound, Submission, SubmissionVersion, Review, ResultEntry
 from app.models.audit import AuditLog
-from app.core.permissions import is_admin_for_workspace, get_admin_workspace_ids
+from app.core.permissions import is_admin_for_workspace, get_admin_workspace_ids, is_platform_admin
 from app.schemas.workspace import WorkspaceResponse, WorkspaceUpdate
 from app.schemas.audit import (
     AuditEventResponse,
@@ -250,7 +252,8 @@ def get_admin_dashboard(
     Returns high-level administrative statistics scoped to the admin's department.
     Fail-closed: Administrators without an assigned department see 0 across all metrics (ADR-002).
     """
-    if not current_admin.department or not current_admin.department.strip():
+    platform_admin = is_platform_admin(current_admin)
+    if not platform_admin and (not current_admin.department or not current_admin.department.strip()):
         return AdminDashboardStats(
             total_workspaces=0,
             active_workspaces=0,
@@ -283,16 +286,19 @@ def get_admin_dashboard(
         active_workspaces = 0
         archived_workspaces = 0
 
-    # Staff count strictly scoped to admin's department (excluding untagged staff)
-    total_staff = (
-        db.query(User)
-        .filter(
-            User.role == "staff",
-            User.department.isnot(None),
-            func.upper(User.department) == current_admin.department.strip().upper(),
+    # Staff count: Platform Admin sees all staff; department Admin scoped strictly to department
+    if platform_admin:
+        total_staff = db.query(User).filter(User.role == "staff").count()
+    else:
+        total_staff = (
+            db.query(User)
+            .filter(
+                User.role == "staff",
+                User.department.isnot(None),
+                func.upper(User.department) == current_admin.department.strip().upper(),
+            )
+            .count()
         )
-        .count()
-    )
 
     # Students enrolled in dept workspaces
     if ws_ids:
@@ -498,8 +504,8 @@ def update_admin_workspace(
     }
 
     update_data = body.model_dump(exclude_unset=True)
-    if "department" in update_data and update_data["department"] is not None:
-        if update_data["department"].strip().upper() != current_admin.department.strip().upper():
+    if not is_platform_admin(current_admin) and "department" in update_data and update_data["department"] is not None:
+        if not current_admin.department or update_data["department"].strip().upper() != current_admin.department.strip().upper():
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Administrators cannot reassign workspaces to another department.",
@@ -630,6 +636,7 @@ def unarchive_workspace(
 def assign_staff_to_workspace(
     workspace_id: str,
     body: AdminStaffAssignRequest,
+    request: Request,
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
 ):
@@ -673,11 +680,14 @@ def assign_staff_to_workspace(
     log_audit(
         db=db,
         action_type="admin_staff_assigned",
+        category="ACCESS",
+        status="SUCCESS",
         entity_type="workspace_staff",
         actor_id=current_admin.id,
         workspace_id=workspace_id,
         description=f"Admin {current_admin.email} assigned staff '{target_user.email}' to workspace '{ws.name}'.",
         new_value={"user_id": body.user_id, "email": target_user.email, "role": "costaff"},
+        ip_address=get_real_client_ip(request),
     )
 
     db.commit()
@@ -692,6 +702,7 @@ def assign_staff_to_workspace(
 def remove_staff_from_workspace(
     workspace_id: str,
     user_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
 ):
@@ -728,11 +739,14 @@ def remove_staff_from_workspace(
     log_audit(
         db=db,
         action_type="admin_staff_removed",
+        category="ACCESS",
+        status="SUCCESS",
         entity_type="workspace_staff",
         actor_id=current_admin.id,
         workspace_id=workspace_id,
         description=f"Admin {current_admin.email} removed staff user_id={user_id} from workspace '{ws.name}'.",
         old_value={"user_id": user_id, "email": target_user.email if target_user else None},
+        ip_address=get_real_client_ip(request),
     )
 
     db.commit()
@@ -954,14 +968,16 @@ def list_admin_staff(
     Returns a paginated list of staff users strictly scoped to the admin's department.
     Includes workspace_count per staff member.
     """
-    if not current_admin.department or not current_admin.department.strip():
+    platform_admin = is_platform_admin(current_admin)
+    if not platform_admin and (not current_admin.department or not current_admin.department.strip()):
         return {"items": [], "total": 0, "page": 1, "total_pages": 1, "limit": limit, "offset": offset}
 
-    query = db.query(User).filter(
-        User.role == "staff",
-        User.department.isnot(None),
-        func.upper(User.department) == current_admin.department.strip().upper(),
-    )
+    query = db.query(User).filter(User.role == "staff")
+    if not platform_admin:
+        query = query.filter(
+            User.department.isnot(None),
+            func.upper(User.department) == current_admin.department.strip().upper(),
+        )
 
     if search and search.strip():
         pattern = f"%{search.strip()}%"
@@ -1029,17 +1045,19 @@ def get_admin_staff_detail(
             detail="Target user is not a staff member.",
         )
 
-    # Strict department access check (ADR-002: NULL department grants no access)
-    if not current_admin.department or not current_admin.department.strip():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied: Administrator has no department assignment.",
-        )
-    if not target.department or target.department.strip().upper() != current_admin.department.strip().upper():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied: staff member is not in your department.",
-        )
+    # Strict department access check (ADR-002) for department-scoped administrators;
+    # Platform Administrators have platform-wide authority independent of department matching.
+    if not is_platform_admin(current_admin):
+        if not current_admin.department or not current_admin.department.strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Administrator has no department assignment.",
+            )
+        if not target.department or target.department.strip().upper() != current_admin.department.strip().upper():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: staff member is not in your department.",
+            )
 
     # Workspace assignments
     staff_entries = (
@@ -1281,54 +1299,63 @@ def update_user_account_status(
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
 
-    if target.role.lower() == "administrator":
+    if target.id == current_admin.id or target.role.lower() in ("administrator", "platform_admin"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cannot change the status of another administrator account.",
         )
 
-    # Strict department access check (ADR-002: NULL department grants no access)
-    if not current_admin.department or not current_admin.department.strip():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied: Administrator has no department assignment.",
-        )
+    # Department check for department-scoped administrators; Platform Admins are platform-wide.
+    if not is_platform_admin(current_admin):
+        if not current_admin.department or not current_admin.department.strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Administrator has no department assignment.",
+            )
 
-    if target.role.lower() in ["staff", "teacher"]:
-        if not target.department or target.department.strip().upper() != current_admin.department.strip().upper():
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied: user is not in your department.",
-            )
-    elif target.role.lower() == "student":
-        # Verify student is enrolled in admin's department workspaces
-        admin_ws_ids = get_admin_workspace_ids(db, current_admin)
-        if not admin_ws_ids:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied: student is not enrolled in your department's workspaces.",
-            )
-        membership = db.query(GroupMembership).filter(GroupMembership.user_id == user_id).first()
-        enrolled_in_admin_ws = False
-        if membership:
-            enrolled_ws = (
-                db.query(WorkspaceGroup)
-                .filter(WorkspaceGroup.group_id == membership.group_id)
-                .all()
-            )
-            enrolled_in_admin_ws = any(e.workspace_id in admin_ws_ids for e in enrolled_ws)
-        if not enrolled_in_admin_ws:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied: student is not enrolled in your department's workspaces.",
-            )
+        if target.role.lower() in ["staff", "teacher"]:
+            if not target.department or target.department.strip().upper() != current_admin.department.strip().upper():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: user is not in your department.",
+                )
+        elif target.role.lower() == "student":
+            # Verify student is enrolled in admin's department workspaces
+            admin_ws_ids = get_admin_workspace_ids(db, current_admin)
+            if not admin_ws_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: student is not enrolled in your department's workspaces.",
+                )
+            membership = db.query(GroupMembership).filter(GroupMembership.user_id == user_id).first()
+            enrolled_in_admin_ws = False
+            if membership:
+                enrolled_ws = (
+                    db.query(WorkspaceGroup)
+                    .filter(WorkspaceGroup.group_id == membership.group_id)
+                    .all()
+                )
+                enrolled_in_admin_ws = any(e.workspace_id in admin_ws_ids for e in enrolled_ws)
+            if not enrolled_in_admin_ws:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: student is not enrolled in your department's workspaces.",
+                )
 
     old_status = target.is_active
     target.is_active = body.is_active
+    if not body.is_active:
+        target.token_version = (target.token_version or 0) + 1
+        db.query(RefreshToken).filter(
+            RefreshToken.user_id == target.id,
+            RefreshToken.revoked_at.is_(None),
+        ).update({"revoked_at": datetime.now(timezone.utc)}, synchronize_session=False)
 
     log_audit(
         db=db,
         action_type="admin_account_status_changed",
+        category="SECURITY",
+        status="SUCCESS",
         entity_type="user",
         entity_id=user_id,
         actor_id=current_admin.id,
@@ -2038,8 +2065,10 @@ def get_admin_department_health(
 # ---------------------------------------------------------------------------
 
 @router.post("/provision", response_model=AdminUserResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit(settings.RATE_LIMIT_LOGIN)
 def provision_admin_account(
     body: AdminProvisionRequest,
+    request: Request,
     x_provision_secret: Optional[str] = Header(None, alias="x-provision-secret"),
     current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
@@ -2048,8 +2077,7 @@ def provision_admin_account(
     Creates a new administrator account.
     Authorized via:
       1) Valid X-Provision-Secret header matching ADMIN_PROVISION_SECRET, OR
-      2) Authenticated Administrator Bearer token (scoped administrators can only provision
-         admins for their own department; global administrators can provision for any department).
+      2) Authenticated Administrator / Platform Administrator Bearer token.
     Public registration as Administrator is strictly prevented.
     """
     is_authorized = False
@@ -2065,20 +2093,21 @@ def provision_admin_account(
             )
         is_authorized = True
 
-    # Check 2: Authenticated Administrator
-    elif current_user and current_user.role.lower() == "administrator":
+    # Check 2: Authenticated Administrator / Platform Administrator
+    elif current_user and (is_platform_admin(current_user) or current_user.role.lower() == "administrator"):
         actor_id = current_user.id
-        if not current_user.department or not current_user.department.strip():
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Administrator has no department assignment.",
-            )
-        clean_target_dept = body.department.strip().upper() if body.department else ""
-        if clean_target_dept != current_user.department.strip().upper():
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Department Administrators may only provision administrators for their own department ({current_user.department}).",
-            )
+        if not is_platform_admin(current_user):
+            if not current_user.department or not current_user.department.strip():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Administrator has no department assignment.",
+                )
+            clean_target_dept = body.department.strip().upper() if body.department else ""
+            if clean_target_dept != current_user.department.strip().upper():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Department Administrators may only provision administrators for their own department ({current_user.department}).",
+                )
         is_authorized = True
 
     if not is_authorized:
@@ -2124,10 +2153,13 @@ def provision_admin_account(
         db=db,
         actor_id=actor_id,
         action_type="admin_account_provisioned",
+        category="SECURITY",
+        status="SUCCESS",
         entity_type="user",
         entity_id=new_admin.id,
         description=f"Administrator account provisioned for '{body.email}' (dept: {body.department or 'global'}).",
         new_value={"email": body.email, "full_name": body.full_name, "department": body.department},
+        ip_address=get_real_client_ip(request),
     )
 
     db.commit()

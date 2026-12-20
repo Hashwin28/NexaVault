@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 from app.core.config import settings
+from app.core.rate_limit import get_real_client_ip, limiter
 from app.core.security import decode_access_token
 from app.core.permissions import can_access_workspace
 from app.services.storage_service import (
@@ -750,6 +751,7 @@ def resolve_staff_request(
     workspace_id: str,
     request_id: int,
     payload: WorkspaceStaffRequestResolve,
+    request: Request,
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
@@ -795,10 +797,13 @@ def resolve_staff_request(
             db=db,
             actor_id=current_staff.id,
             action_type="staff_request_approved",
+            category="ACCESS",
+            status="SUCCESS",
             entity_type="workspace_staff_request",
             entity_id=req.id,
             workspace_id=workspace_id,
             new_value={"requester_id": req.requester_id},
+            ip_address=get_real_client_ip(request),
         )
     else:
         req.status = "rejected"
@@ -806,10 +811,13 @@ def resolve_staff_request(
             db=db,
             actor_id=current_staff.id,
             action_type="staff_request_rejected",
+            category="ACCESS",
+            status="SUCCESS",
             entity_type="workspace_staff_request",
             entity_id=req.id,
             workspace_id=workspace_id,
             new_value={"requester_id": req.requester_id},
+            ip_address=get_real_client_ip(request),
         )
 
     db.commit()
@@ -833,6 +841,7 @@ def resolve_staff_request(
 def assign_costaff(
     workspace_id: str,
     user_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
@@ -869,9 +878,12 @@ def assign_costaff(
         db=db,
         actor_id=current_staff.id,
         action_type="costaff_assigned",
+        category="ACCESS",
+        status="SUCCESS",
         entity_type="workspace_staff",
         workspace_id=workspace_id,
         new_value={"assigned_user_id": user_id},
+        ip_address=get_real_client_ip(request),
     )
 
     db.commit()
@@ -883,6 +895,7 @@ def assign_costaff(
 def remove_costaff(
     workspace_id: str,
     user_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
@@ -931,9 +944,12 @@ def remove_costaff(
         db=db,
         actor_id=current_staff.id,
         action_type="costaff_removed",
+        category="ACCESS",
+        status="SUCCESS",
         entity_type="workspace_staff",
         workspace_id=workspace_id,
         old_value={"removed_user_id": user_id},
+        ip_address=get_real_client_ip(request),
     )
 
     db.commit()
@@ -1291,8 +1307,10 @@ def list_workspace_projects(
 # --- NOTICE BOARD ---
 
 @router.get("/notices/images/{filename}")
+@limiter.limit("60/minute")
 def get_notice_image(
     filename: str,
+    request: Request,
     token: Optional[str] = Query(None),
     auth_token: Optional[str] = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
@@ -1327,6 +1345,19 @@ def get_notice_image(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account not found or deactivated.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    token_role = payload.get("role")
+    if token_role and token_role.lower() != user.role.lower():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if "tv" in payload and payload.get("tv") != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session revoked. Please sign in again.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

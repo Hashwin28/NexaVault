@@ -22,6 +22,8 @@ from app.schemas.group import (
     GroupAnnouncementCreate,
     GroupAnnouncementResponse,
 )
+from app.core.config import settings
+from app.core.rate_limit import get_real_client_ip, limiter
 from app.core.permissions import get_user_active_group, is_user_group_member, is_workspace_staff
 from app.services.audit_service import log_audit
 from app.core.cache import (
@@ -198,6 +200,7 @@ def get_group_details(
     return res
 
 @router.post("/join", response_model=GroupResponse)
+@limiter.limit("20/minute")
 def join_group(
     join_in: GroupJoin,
     request: Request,

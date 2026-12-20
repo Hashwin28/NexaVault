@@ -76,7 +76,7 @@ function AppContent() {
 
   // Route based on role
   const role = user?.role?.toLowerCase();
-  if (role === 'administrator') {
+  if (role === 'administrator' || role === 'platform_admin') {
     return (
       <Suspense fallback={<FullPageLoading text="Loading administrator console..." />}>
         <AdminDashboard />

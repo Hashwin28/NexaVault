@@ -47,7 +47,7 @@ def can_access_workspace(db: Session, user_id: int, workspace_id: str) -> bool:
     if not user:
         return False
 
-    if user.role.lower() == "administrator":
+    if is_platform_admin(user) or user.role.lower() == "administrator":
         return is_admin_for_workspace(db, user, workspace_id)
 
     if user.role.lower() in ["staff", "teacher"]:
@@ -75,15 +75,34 @@ def can_access_workspace(db: Session, user_id: int, workspace_id: str) -> bool:
 # Administrator-specific permission helpers
 # ---------------------------------------------------------------------------
 
+def is_platform_admin(user: User) -> bool:
+    """
+    Platform Administrators have platform-wide authority independent of department matching.
+    Legacy `administrator` accounts with `department=None` remain fail-closed (0 workspace access)
+    to preserve ADR-002 backward compatibility; `platform_admin` role or `department` in
+    ("PLATFORM", "ALL", "*") grants platform-wide authority.
+    """
+    if not user or not user.role:
+        return False
+    role_lower = user.role.lower()
+    if role_lower == "platform_admin":
+        return True
+    if role_lower == "administrator" and user.department:
+        return user.department.strip().upper() in ("PLATFORM", "ALL", "*")
+    return False
+
+
 def is_admin_for_workspace(db: Session, admin_user: User, workspace_id: str) -> bool:
     """
     Returns True if the administrator is authorized to access the given workspace.
-    ADR-002:
-    - Default Administrator role is strictly department-scoped.
-    - A NULL or empty department grants NO access (fail-closed).
-    - Untagged workspaces (workspace.department is None) must NOT be visible to department administrators.
-    - An Administrator may only access workspaces belonging to their authorized department.
+    - Platform Administrators (`platform_admin` or `administrator` with PLATFORM/ALL/* scope)
+      have platform-wide authority independent of department strings.
+    - Default `administrator` role remains department-scoped and fail-closed when department is unset (ADR-002).
     """
+    if not admin_user or not admin_user.role:
+        return False
+    if is_platform_admin(admin_user):
+        return db.query(Workspace.id).filter(Workspace.id == workspace_id).first() is not None
     if admin_user.role.lower() != "administrator":
         return False
     if not admin_user.department or not admin_user.department.strip():
@@ -95,6 +114,10 @@ def is_admin_for_workspace(db: Session, admin_user: User, workspace_id: str) -> 
 
 def get_admin_workspace_ids(db: Session, admin_user: User) -> list:
     """Returns list of workspace IDs accessible to this administrator."""
+    if not admin_user or not admin_user.role:
+        return []
+    if is_platform_admin(admin_user):
+        return [ws.id for ws in db.query(Workspace.id).all()]
     if admin_user.role.lower() != "administrator" or not admin_user.department or not admin_user.department.strip():
         return []
     workspaces = (
@@ -122,14 +145,22 @@ def can_access_project(db: Session, user_id: int, project: Project) -> bool:
     if not user:
         return False
 
-    if user.role.lower() == "administrator":
+    if is_platform_admin(user) or user.role.lower() == "administrator":
         return is_admin_for_workspace(db, user, project.workspace_id)
 
     if user.role.lower() in ["staff", "teacher"]:
         return can_access_workspace(db, user_id, project.workspace_id)
 
-    # Student must currently belong to project's group
-    return is_user_group_member(db, user_id, project.group_id)
+    # Student must currently belong to project's group AND that group must be actively enrolled in project's workspace
+    if not is_user_group_member(db, user_id, project.group_id):
+        return False
+    if not project.workspace_id or not project.group_id:
+        return False
+    enrolled = db.query(WorkspaceGroup).filter(
+        WorkspaceGroup.workspace_id == project.workspace_id,
+        WorkspaceGroup.group_id == project.group_id,
+    ).first()
+    return enrolled is not None
 
 def can_create_project(db: Session, user_id: int, workspace_id: str) -> Tuple[bool, Optional[str], Optional[Group]]:
     """

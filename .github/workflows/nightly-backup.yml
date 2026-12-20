@@ -1,0 +1,64 @@
+name: Nightly Database Backup & Restore Verification
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup-verify:
+    name: Backup & Restore Verification
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: nexavault_source
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PostgreSQL client & Alembic
+        working-directory: backend
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          pip install -r requirements.txt
+
+      - name: Initialize source schema via Alembic
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/nexavault_source
+        run: alembic upgrade head
+
+      - name: Run backup and isolated restore verification
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/nexavault_source
+          BACKUP_DIR: /tmp/nexavault-backups
+          ENVIRONMENT: ci
+        run: |
+          chmod +x scripts/backup_postgres.sh scripts/restore_postgres.sh
+          ./scripts/backup_postgres.sh
+          DUMP_FILE=$(ls -t /tmp/nexavault-backups/nexavault_ci_*.dump | head -n 1)
+          psql "postgresql://postgres:postgres@localhost:5432/postgres" -c "CREATE DATABASE nexavault_restore_verify;"
+          TARGET_DATABASE_URL="postgresql://postgres:postgres@localhost:5432/nexavault_restore_verify" ./scripts/restore_postgres.sh "$DUMP_FILE"
+          psql "postgresql://postgres:postgres@localhost:5432/postgres" -c "DROP DATABASE nexavault_restore_verify;"

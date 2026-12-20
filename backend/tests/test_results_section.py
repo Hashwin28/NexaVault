@@ -113,6 +113,7 @@ def setup_results_env(db_session: Session):
         order_index=1,
         due_date=datetime.now(timezone.utc) - timedelta(days=5),
         max_score=40.0,
+        weight=40.0,
         is_open=True,
     )
     round2 = ReviewRound(
@@ -121,6 +122,7 @@ def setup_results_env(db_session: Session):
         order_index=2,
         due_date=datetime.now(timezone.utc) + timedelta(days=10),
         max_score=60.0,
+        weight=60.0,
         is_open=True,
     )
     db_session.add(round1)

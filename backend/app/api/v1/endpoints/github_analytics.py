@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_staff, get_db
 from app.core.cache import cache, invalidate_project, key_project_github_analytics
 from app.core.config import settings
+from app.core.rate_limit import get_real_client_ip, limiter
 from app.core.permissions import is_user_group_member, is_workspace_staff
 from app.models.github import GithubCommit, GithubContributorMapping, GithubLink
 from app.models.project import Project
@@ -112,6 +113,7 @@ def get_project_github_analytics(
 
 
 @router.post("/{project_id}/github/analytics/refresh", response_model=GithubRefreshResponse)
+@limiter.limit("10/minute")
 def refresh_project_github_analytics(
     project_id: int,
     request: Request,

@@ -53,4 +53,18 @@ export const authApi = {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
   },
+
+  /**
+   * Revokes active refresh token family and invalidates server session
+   */
+  async logout(refreshToken = null) {
+    try {
+      return await apiRequest('/auth/logout', {
+        method: 'POST',
+        body: refreshToken ? { refresh_token: refreshToken } : {},
+      });
+    } catch {
+      return null;
+    }
+  },
 };

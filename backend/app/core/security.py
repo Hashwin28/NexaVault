@@ -6,6 +6,8 @@ password verification with length handling, and JSON Web Token (JWT) encoding/de
 """
 
 import bcrypt
+import hashlib
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Union, Optional, Dict, Any
 import jwt
@@ -64,3 +66,13 @@ def decode_access_token(token: str) -> Optional[dict]:
         return payload
     except (jwt.PyJWTError, ValueError):
         return None
+
+
+def generate_refresh_token() -> str:
+    """Generates a cryptographically random opaque refresh token."""
+    return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(raw_token: str) -> str:
+    """Returns deterministic SHA-256 hex digest of a raw refresh token for DB storage."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()

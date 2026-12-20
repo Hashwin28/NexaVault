@@ -258,11 +258,17 @@ def update_draft_submission(
     Submitted versions are immutable and cannot be updated.
     """
     submission = db.query(Submission).filter(Submission.id == submission_id).first()
-    if not submission:
+    if not submission or not submission.project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found.")
 
-    if not is_user_group_member(db, current_student.id, submission.project.group_id):
+    if not can_access_project(db, current_student.id, submission.project):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Access denied.")
+
+    if submission.project.workspace and submission.project.workspace.is_archived:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This workspace is archived. Draft updates are disabled.",
+        )
 
     latest_version = (
         db.query(SubmissionVersion)
@@ -453,7 +459,7 @@ def compare_submission_versions(
 
     role = (current_user.role or "").lower()
     if role == "student":
-        allowed = is_user_group_member(db, current_user.id, submission.project.group_id)
+        allowed = can_access_project(db, current_user.id, submission.project)
     elif role in ("staff", "teacher"):
         allowed = is_workspace_staff(db, current_user.id, submission.project.workspace_id)
     else:
