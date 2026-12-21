@@ -30,17 +30,26 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
-      - name: Install PostgreSQL client & Alembic
+      - name: Install PostgreSQL 16 client & Alembic
         working-directory: backend
         run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client
+          sudo apt-get update && sudo apt-get install -y curl ca-certificates gnupg
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update && sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/psql --version
+          /usr/lib/postgresql/16/bin/pg_dump --version
+          /usr/lib/postgresql/16/bin/pg_restore --version
           pip install -r requirements.txt
 
       - name: Initialize source schema via Alembic
@@ -56,9 +65,17 @@ jobs:
           BACKUP_DIR: /tmp/nexavault-backups
           ENVIRONMENT: ci
         run: |
+          set -euo pipefail
+          echo "Server version:"
+          psql "$DATABASE_URL" -Atc "SHOW server_version;"
+          echo "Client versions:"
+          pg_dump --version
+          pg_restore --version
           chmod +x scripts/backup_postgres.sh scripts/restore_postgres.sh
           ./scripts/backup_postgres.sh
           DUMP_FILE=$(ls -t /tmp/nexavault-backups/nexavault_ci_*.dump | head -n 1)
+          ls -lh "$DUMP_FILE" "${DUMP_FILE}.sha256"
+          psql "postgresql://postgres:postgres@localhost:5432/postgres" -c "DROP DATABASE IF EXISTS nexavault_restore_verify;"
           psql "postgresql://postgres:postgres@localhost:5432/postgres" -c "CREATE DATABASE nexavault_restore_verify;"
+          trap 'psql "postgresql://postgres:postgres@localhost:5432/postgres" -c "DROP DATABASE IF EXISTS nexavault_restore_verify;" || true' EXIT
           TARGET_DATABASE_URL="postgresql://postgres:postgres@localhost:5432/nexavault_restore_verify" ./scripts/restore_postgres.sh "$DUMP_FILE"
-          psql "postgresql://postgres:postgres@localhost:5432/postgres" -c "DROP DATABASE nexavault_restore_verify;"
