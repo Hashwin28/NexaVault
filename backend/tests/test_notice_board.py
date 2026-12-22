@@ -211,7 +211,7 @@ def test_notice_listing_active_and_expired(setup_workspace, db_session: Session)
     # Query notice list
     resp = client.get(f"/api/v1/workspaces/{ws_id}/notices", headers=headers)
     assert resp.status_code == 200
-    notices = resp.json()
+    notices = resp.json()["items"]
     titles = [n["title"] for n in notices]
 
     assert "Active Notice" in titles
@@ -285,7 +285,7 @@ def test_notice_deletion_and_image_cleanup(setup_workspace):
 
     # Verify notice is deleted
     get_resp = client.get(f"/api/v1/workspaces/{ws_id}/notices", headers=headers)
-    notices = get_resp.json()
+    notices = get_resp.json()["items"]
     assert all(n["id"] != notice_id for n in notices)
 
     # Verify image was deleted from disk

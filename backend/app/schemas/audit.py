@@ -76,6 +76,8 @@ class AuditActivityPaginatedResponse(BaseModel):
     offset: int
     page: int
     total_pages: int
+    next_cursor: Optional[str] = None
+    has_more: bool = False
 
 class AuditStatsResponse(BaseModel):
     total_events: int

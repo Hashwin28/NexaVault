@@ -168,8 +168,10 @@ def test_full_six_feature_cross_portal_e2e_flow(monkeypatch):
         },
     ).status_code == 200
 
-    # Feature 4: Publish R1 only -> Student sees R1 weighted score, R2 neutral, zero leaks
-    assert client.post(f"/api/v1/results/workspace/{ws.id}/rounds/{r1.id}/publish", headers=_auth(staff)).status_code == 200
+    # Feature 4: Submit -> Approve -> Publish R1 only (confirm=true)
+    assert client.post(f"/api/v1/results/workspace/{ws.id}/rounds/{r1.id}/submit-review", headers=_auth(staff)).status_code == 200
+    assert client.post(f"/api/v1/results/workspace/{ws.id}/rounds/{r1.id}/approve", headers=_auth(staff)).status_code == 200
+    assert client.post(f"/api/v1/results/workspace/{ws.id}/rounds/{r1.id}/publish", json={"confirm": True}, headers=_auth(staff)).status_code == 200
     stu_res = client.get("/api/v1/results/me", headers=_auth(student))
     assert stu_res.status_code == 200
     assert "88.88" not in stu_res.text and "UNPUBLISHED_E2E_SECRET" not in stu_res.text

@@ -83,14 +83,20 @@ export const resultApi = {
   /**
    * Publishes/releases all evaluated student marks for a specific review round in a workspace.
    */
-  publishRoundResults: (workspaceId, roundId) =>
-    apiRequest(`/results/workspace/${workspaceId}/rounds/${roundId}/publish`, { method: 'POST' }),
+  publishRoundResults: (workspaceId, roundId, { confirm = true, idempotencyKey = null } = {}) =>
+    apiRequest(`/results/workspace/${workspaceId}/rounds/${roundId}/publish`, {
+      method: 'POST',
+      body: { confirm, ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}) },
+    }),
 
   /**
-   * Publishes/releases all evaluated student marks across all rounds for a workspace.
+   * Publishes/releases all approved student marks across all rounds for a workspace.
    */
-  publishWorkspaceResults: (workspaceId) =>
-    apiRequest(`/results/workspace/${workspaceId}/publish`, { method: 'POST' }),
+  publishWorkspaceResults: (workspaceId, { confirm = true, idempotencyKey = null } = {}) =>
+    apiRequest(`/results/workspace/${workspaceId}/publish`, {
+      method: 'POST',
+      body: { confirm, ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}) },
+    }),
 
   /**
    * Initiates direct download of the workspace-wide results CSV file.

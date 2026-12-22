@@ -184,7 +184,7 @@ def test_round_weight_persistence_create_and_get(setup_round_env, db_session: Se
     # 3. Verify GET /workspaces/{id}/rounds endpoint
     res_get = client.get(f"/api/v1/workspaces/{ws_id}/rounds", headers=staff_headers)
     assert res_get.status_code == 200
-    rounds_list = res_get.json()
+    rounds_list = res_get.json()["items"]
     assert len(rounds_list) >= 1
     matched = next((r for r in rounds_list if r["id"] == round_id), None)
     assert matched is not None
@@ -254,7 +254,7 @@ def test_round_editing_persists_and_survives_reload(setup_round_env, db_session:
     # Verify subsequent GET returns the updated configuration (reload simulation)
     get_res = client.get(f"/api/v1/workspaces/{ws_id}/rounds", headers=staff_headers)
     assert get_res.status_code == 200
-    matched = next((r for r in get_res.json() if r["id"] == round_id), None)
+    matched = next((r for r in get_res.json()["items"] if r["id"] == round_id), None)
     assert matched is not None
     assert matched["title"] == "Finalized Sprint 1 Assessment"
     assert matched["weight"] == 40.0
@@ -387,7 +387,7 @@ def test_queue_item_round_max_score_and_scoring_validation(setup_round_env, db_s
     # Staff checks review queue -> verify round_max_score is 25.0!
     queue_res = client.get("/api/v1/reviews/queue", headers=staff_headers)
     assert queue_res.status_code == 200
-    queue_items = queue_res.json()
+    queue_items = queue_res.json()["items"]
     matched_item = next((item for item in queue_items if item["version_id"] == version_id), None)
     assert matched_item is not None
     assert matched_item["round_max_score"] == 25.0, f"Expected 25.0, got {matched_item['round_max_score']}"

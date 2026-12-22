@@ -19,6 +19,7 @@ from app.core.logging_config import (
 )
 from app.core.observability import init_sentry, capture_exception_with_context
 from app.core.rate_limit import limiter, rate_limit_exceeded_handler
+from app.domain.results_state_machine import ResultsDomainError
 from app.api.v1.router import api_router
 from app.db.session import engine
 
@@ -118,6 +119,22 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
                 },
             )
             request_id_ctx.reset(token)
+
+
+@app.exception_handler(ResultsDomainError)
+async def results_domain_error_handler(request: Request, exc: ResultsDomainError):
+    req_id = request_id_ctx.get()
+    payload = {
+        "detail": exc.message,
+        "error_code": exc.error_code,
+        **exc.extra,
+        "request_id": req_id,
+    }
+    return JSONResponse(
+        status_code=exc.http_status,
+        content=payload,
+        headers={"X-Request-ID": req_id},
+    )
 
 
 @app.exception_handler(StarletteHTTPException)

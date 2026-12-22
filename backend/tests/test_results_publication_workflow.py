@@ -295,20 +295,63 @@ def test_complete_results_publication_and_visibility_workflow(setup_workflow_env
     # Unauthorized staff (no access to workspace)
     forbidden_resp = client.post(
         f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/publish",
+        json={"confirm": True},
         headers=unauthorized_staff_headers
     )
     assert forbidden_resp.status_code == 404
 
     # -------------------------------------------------------------
-    # 4. Authorized Staff Publishes Results Successfully
+    # 4. Direct Publish from DRAFT is BLOCKED; Submit -> Approve -> Publish (with confirm)
     # -------------------------------------------------------------
+    direct_pub = client.post(
+        f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/publish",
+        json={"confirm": True},
+        headers=staff_headers
+    )
+    assert direct_pub.status_code == 409
+    assert direct_pub.json()["error_code"] == "INVALID_ROUND_TRANSITION"
+
+    # Stage 4 completeness gate: blocked while student3 (Group Beta) is not_started
+    blocked_sub = client.post(
+        f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/submit-review",
+        headers=staff_headers,
+    )
+    assert blocked_sub.status_code == 400
+    assert blocked_sub.json()["error_code"] == "SUBMIT_BLOCKED_INCOMPLETE_ROWS"
+
+    # Mark student3 explicitly absent with a mandatory reason, then submit -> approve -> publish
+    mark_absent_resp = client.put(
+        f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/marks",
+        json={"entries": [{"student_id": env["student3"].id, "is_absent": True, "absent_reason": "Group Beta exempt from Round 1"}]},
+        headers=staff_headers,
+    )
+    assert mark_absent_resp.status_code == 200
+
+    assert client.post(
+        f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/submit-review",
+        headers=staff_headers,
+    ).status_code == 200
+    assert client.post(
+        f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/approve",
+        headers=staff_headers,
+    ).status_code == 200
+
+    # Publish without confirm=true is rejected
+    no_confirm = client.post(
+        f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/publish",
+        headers=staff_headers
+    )
+    assert no_confirm.status_code == 400
+    assert no_confirm.json()["error_code"] == "CONFIRMATION_REQUIRED"
+
     pub_resp = client.post(
         f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/publish",
+        json={"confirm": True},
         headers=staff_headers
     )
     assert pub_resp.status_code == 200
     pub_data = pub_resp.json()
-    assert pub_data["published_count"] == 2
+    assert pub_data["published_count"] == 3
     assert pub_data["round_id"] == round1_id
     assert pub_data["already_published"] is False
 
@@ -324,7 +367,7 @@ def test_complete_results_publication_and_visibility_workflow(setup_workflow_env
     ws_data_after = ws_res_after.json()
     r1_header_after = next(r for r in ws_data_after["rounds"] if r["id"] == round1_id)
     assert r1_header_after["is_released"] is True
-    assert r1_header_after["released_count"] == 2
+    assert r1_header_after["released_count"] == 3
     s1_item_after = next(s for s in ws_data_after["students"] if s["student_id"] == env["student1"].id)
     assert s1_item_after["rounds"][str(round1_id)]["is_released"] is True
 
@@ -380,20 +423,22 @@ def test_complete_results_publication_and_visibility_workflow(setup_workflow_env
     # -------------------------------------------------------------
     dup_pub_resp = client.post(
         f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/publish",
+        json={"confirm": True},
         headers=staff_headers
     )
     assert dup_pub_resp.status_code == 200
     dup_data = dup_pub_resp.json()
     assert dup_data["already_published"] is True
-    assert dup_data["published_count"] == 2
+    assert dup_data["published_count"] == 3
 
     # -------------------------------------------------------------
-    # 10. Publication on Empty / Incomplete Round Rejects Cleanly
+    # 10. Publication on Empty / Unapproved Round Rejects Cleanly
     # -------------------------------------------------------------
-    # Round 2 has no evaluated marks
+    # Round 2 has no evaluated marks and is still DRAFT
     empty_round_resp = client.post(
         f"/api/v1/results/workspace/{ws_id}/rounds/{env['round2'].id}/publish",
+        json={"confirm": True},
         headers=staff_headers
     )
-    assert empty_round_resp.status_code == 400
-    assert "No evaluated grades exist" in empty_round_resp.json()["detail"]
+    assert empty_round_resp.status_code == 409
+    assert empty_round_resp.json()["error_code"] == "INVALID_ROUND_TRANSITION"

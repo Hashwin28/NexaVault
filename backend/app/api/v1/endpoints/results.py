@@ -1,54 +1,94 @@
-import io
 import csv
+import io
 from datetime import datetime, timezone
-from typing import List, Tuple, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File
-from fastapi.responses import Response
+from decimal import Decimal
+from typing import List, Optional, Tuple
+
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
-from app.api.deps import get_db, get_current_student, get_current_staff
+
+from app.api.deps import get_current_staff, get_current_student, get_db
+from app.core.cache import cache, invalidate_results, invalidate_workspace
+from app.core.config import settings
+from app.core.pagination import (
+    CursorPaginatedResponse,
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    build_offset_meta,
+)
+from app.core.permissions import can_access_workspace, can_correct_result
+from app.core.rate_limit import limiter
+from app.domain.results_state_machine import (
+    QUANT_2DP,
+    ResultsDomainError,
+    RoundAction,
+    RoundStatus,
+    RowStatus,
+    compute_percentage_decimal,
+    compute_weighted_contribution_decimal,
+)
+from app.models.group import GroupMembership
+from app.models.project import Project
+from app.models.review import (
+    ResultCorrection,
+    ResultEntry,
+    Review,
+    ReviewRound,
+    Submission,
+    SubmissionVersion,
+)
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceGroup
-from app.models.group import Group, GroupMembership
-from app.models.project import Project
-from app.models.review import ResultEntry, ReviewRound, ResultCorrection, Submission, SubmissionVersion, Review
 from app.schemas.result import (
-    ResultHistoryItem,
-    StudentRoundOverviewItem,
-    StudentResultResponse,
-    StudentResultsSummary,
-    StudentWorkspaceResultGroup,
-    ResultCorrectionCreate,
-    ResultCorrectionResponse,
-    RoundColumnHeader,
-    StudentRoundScoreDetail,
-    WorkspaceStudentResultItem,
-    WorkspaceResultsSummaryStats,
-    WorkspaceResultsResponse,
-    PublishRoundResultsResponse,
     AssessmentComponentSchema,
     AssessmentComponentsUpdateRequest,
-    StaffResultsOverviewResponse,
+    ClearStudentMarksRequest,
+    MarkHistoryCursorResponse,
+    PublicationSnapshotResponse,
+    PublishRoundRequest,
+    PublishRoundResultsResponse,
+    ResultCorrectionCreate,
+    ResultCorrectionResponse,
+    ResultHistoryItem,
+    RoundColumnHeader,
     RoundGroupResultsResponse,
+    RoundLifecycleActionRequest,
+    RoundLifecycleEventResponse,
+    RoundLifecycleResponse,
     RoundMarksBulkSaveRequest,
     RoundMarksBulkSaveResponse,
-    RoundLifecycleActionRequest,
-    RoundLifecycleResponse,
+    RowMetaUpdateRequest,
+    StaffResultsOverviewResponse,
     StudentGroupResultsResponse,
     StudentResultDetailResponse,
+    StudentResultResponse,
+    StudentResultsSummary,
+    StudentRoundOverviewItem,
+    StudentRoundScoreDetail,
+    StudentWorkspaceResultGroup,
+    WorkspaceResultsResponse,
+    WorkspaceResultsSummaryStats,
+    WorkspaceStudentResultItem,
 )
+from app.services.audit_service import log_audit
 from app.services.results_service import (
-    get_staff_results_overview,
-    get_round_group_results,
+    clear_student_marks,
     configure_round_components,
-    save_round_marks,
-    import_round_marks_csv,
-    transition_round_lifecycle,
+    correct_result_entry,
+    get_round_group_results,
+    get_round_publication_snapshot,
+    get_staff_results_overview,
     get_student_group_results,
     get_student_result_detail,
+    import_round_marks_csv,
+    list_round_lifecycle_events,
+    list_round_mark_history,
+    publish_round_atomic,
+    save_round_marks,
+    transition_round_lifecycle,
+    update_student_row_meta,
 )
-from app.core.permissions import can_correct_result, can_access_workspace
-from app.services.audit_service import log_audit
-from app.core.cache import cache, key_results_me, invalidate_results, invalidate_workspace
 
 router = APIRouter()
 
@@ -59,11 +99,10 @@ def _ensure_utc(dt: datetime | None) -> datetime | None:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
-def _compute_weighted_contribution(score: float | None, max_score: float, weight: float) -> float:
-    """Weighted contribution = (obtained / maximum) * round_weight, safe against zero max_score."""
-    if score is None or max_score <= 0 or weight <= 0:
-        return 0.0
-    return round((score / max_score) * weight, 2)
+def _dec(val, default: Decimal = Decimal("0.00")) -> Decimal:
+    if val is None:
+        return default
+    return (val if isinstance(val, Decimal) else Decimal(str(val))).quantize(QUANT_2DP)
 
 
 def _build_result_history(entry: ResultEntry, corrections_by_entry: dict) -> List[ResultHistoryItem]:
@@ -74,7 +113,7 @@ def _build_result_history(entry: ResultEntry, corrections_by_entry: dict) -> Lis
                 event_type="PUBLISHED",
                 timestamp=_ensure_utc(entry.released_at),
                 actor_name=entry.review.reviewer.full_name if (entry.review and entry.review.reviewer) else None,
-                new_score=float(entry.score) if entry.score is not None else None,
+                new_score=_dec(entry.score) if entry.score is not None else None,
                 reason="Published to student",
             )
         )
@@ -84,8 +123,8 @@ def _build_result_history(entry: ResultEntry, corrections_by_entry: dict) -> Lis
                 event_type="CORRECTED",
                 timestamp=_ensure_utc(corr.created_at),
                 actor_name=corr.corrected_by.full_name if corr.corrected_by else None,
-                old_score=float(corr.old_score),
-                new_score=float(corr.new_score),
+                old_score=_dec(corr.old_score),
+                new_score=_dec(corr.new_score),
                 reason=corr.reason,
             )
         )
@@ -93,48 +132,37 @@ def _build_result_history(entry: ResultEntry, corrections_by_entry: dict) -> Lis
     return items
 
 
-# --- HELPER FOR WORKSPACE RESULTS COMPILATION ---
+# --- HELPER FOR WORKSPACE RESULTS COMPILATION (EXACT DECIMAL, ZERO CACHE) ---
 
 def build_workspace_results(
     db: Session,
     workspace_id: str,
-    staff_id: int
+    staff_id: int,
 ) -> Tuple[Workspace, List[RoundColumnHeader], List[WorkspaceStudentResultItem], WorkspaceResultsSummaryStats]:
-    """
-    Assembles real, individual-level student grades, feedback, reviewer data, and review round
-    metrics across all enrolled groups and projects in the workspace.
-    Guarantees that individual student results are never conflated with group marks.
-    """
-    # 1. Authorization check
     if not can_access_workspace(db, staff_id, workspace_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Workspace not found or access denied."
+            detail="Workspace not found or access denied.",
         )
 
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
     if not ws:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Workspace not found."
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found.")
 
-    # 2. Configured review rounds
     rounds = (
         db.query(ReviewRound)
         .filter(ReviewRound.workspace_id == workspace_id)
         .order_by(ReviewRound.order_index.asc(), ReviewRound.id.asc())
         .all()
     )
-    total_possible_max = sum(float(r.max_score) for r in rounds)
-    total_weight_configured = round(sum(float(r.weight if r.weight is not None else 20.0) for r in rounds), 2)
+    total_possible_max = sum((_dec(r.max_score) for r in rounds), Decimal("0.00"))
+    total_weight_configured = sum((_dec(r.weight, Decimal("20.00")) for r in rounds), Decimal("0.00"))
     weight_warning = (
         f"Configured round weights sum to {total_weight_configured:.1f}% instead of 100%."
-        if rounds and abs(total_weight_configured - 100.0) > 0.01
+        if rounds and abs(total_weight_configured - Decimal("100.00")) > Decimal("0.01")
         else None
     )
 
-    # 3. Enrolled groups in workspace (ordered by ascending Group ID)
     enrolled_groups = (
         db.query(WorkspaceGroup)
         .options(joinedload(WorkspaceGroup.group))
@@ -145,16 +173,14 @@ def build_workspace_results(
     group_ids = [eg.group_id for eg in enrolled_groups if eg.group and not eg.group.is_deleted]
     group_num_by_id = {gid: idx for idx, gid in enumerate(group_ids, 1)}
 
-    # 4. Workspace projects
     projects = (
         db.query(Project)
         .filter(Project.workspace_id == workspace_id, Project.group_id.in_(group_ids))
         .all()
-    )
+    ) if group_ids else []
     project_by_group = {p.group_id: p for p in projects}
     project_ids = [p.id for p in projects]
 
-    # 5. Submissions and latest versions
     submissions = (
         db.query(Submission)
         .options(
@@ -164,21 +190,20 @@ def build_workspace_results(
         )
         .filter(Submission.project_id.in_(project_ids))
         .all()
-    )
+    ) if project_ids else []
     latest_version_by_proj_round = {}
     for sub in submissions:
         if sub.versions:
             latest_v = max(sub.versions, key=lambda v: v.version_number)
             latest_version_by_proj_round[(sub.project_id, sub.round_id)] = latest_v
 
-    # 6. Result entries for workspace rounds
     round_ids = [r.id for r in rounds]
     result_entries = (
         db.query(ResultEntry)
         .options(joinedload(ResultEntry.review).joinedload(Review.reviewer))
-        .filter(ResultEntry.round_id.in_(round_ids))
+        .filter(ResultEntry.round_id.in_(round_ids), ResultEntry.workspace_id == workspace_id)
         .all()
-    )
+    ) if round_ids else []
     result_entry_by_round_student = {(re.round_id, re.student_id): re for re in result_entries}
     entry_ids = [re.id for re in result_entries]
     corrections_by_entry = {}
@@ -187,40 +212,42 @@ def build_workspace_results(
             db.query(ResultCorrection)
             .options(joinedload(ResultCorrection.corrected_by))
             .filter(ResultCorrection.result_entry_id.in_(entry_ids))
-            .order_by(ResultCorrection.created_at.asc())
+            .order_by(ResultCorrection.created_at.asc(), ResultCorrection.id.asc())
             .all()
         )
         for corr in corrections:
             corrections_by_entry.setdefault(corr.result_entry_id, []).append(corr)
 
     entries_by_round = {}
-    for re in result_entries:
-        entries_by_round.setdefault(re.round_id, []).append(re)
+    for re_item in result_entries:
+        entries_by_round.setdefault(re_item.round_id, []).append(re_item)
 
     round_headers = []
     for r in rounds:
         r_entries = entries_by_round.get(r.id, [])
-        graded_cnt = len([e for e in r_entries if e.score is not None])
-        released_cnt = len([e for e in r_entries if e.score is not None and e.is_released])
-        is_rel = (graded_cnt > 0 and released_cnt == graded_cnt)
+        graded_cnt = len([e for e in r_entries if e.score is not None or e.row_status == RowStatus.ABSENT.value])
+        released_cnt = len([e for e in r_entries if e.is_released])
+        is_rel = (r.result_status in (RoundStatus.PUBLISHED.value, RoundStatus.CORRECTED.value)) or (
+            graded_cnt > 0 and released_cnt == graded_cnt
+        )
         round_headers.append(
             RoundColumnHeader(
                 id=r.id,
                 title=r.title,
                 order_index=r.order_index,
-                max_score=float(r.max_score),
+                max_score=_dec(r.max_score),
                 is_open=r.is_open,
-                weight=float(r.weight) if r.weight is not None else 20.0,
+                weight=_dec(r.weight, Decimal("20.00")),
                 description=r.description,
                 is_released=is_rel,
                 released_count=released_cnt,
                 graded_count=graded_cnt,
                 total_count=0,
-                result_status=(r.result_status or ("PUBLISHED" if is_rel else "DRAFT")),
+                result_status=(r.result_status or RoundStatus.DRAFT.value),
+                version=int(r.version or 1),
             )
         )
 
-    # 7. Group memberships & individual students (ACTIVE only)
     memberships = (
         db.query(GroupMembership)
         .options(joinedload(GroupMembership.user), joinedload(GroupMembership.group))
@@ -230,8 +257,7 @@ def build_workspace_results(
             GroupMembership.status == "ACTIVE",
         )
         .all()
-    )
-    # Order predictably by Group ID ASC, then Roll Number ASC
+    ) if group_ids else []
     memberships.sort(
         key=lambda m: (
             m.group_id,
@@ -241,7 +267,7 @@ def build_workspace_results(
     )
 
     students_list = []
-    total_pct_sum = 0.0
+    total_pct_sum = Decimal("0.00")
     completed_count = 0
     passed_count = 0
 
@@ -254,31 +280,34 @@ def build_workspace_results(
         proj = project_by_group.get(group.id)
         project_topic = proj.name if proj else "No Project Initialized"
         project_id = proj.id if proj else None
-
         roll_num = user.roll_number or user.email.split("@")[0]
 
         student_round_results = {}
         graded_rounds_count = 0
-        total_student_marks = 0.0
-        total_weighted_marks = 0.0
+        total_student_marks = Decimal("0.00")
+        total_weighted_marks = Decimal("0.00")
 
         for r in rounds:
-            r_max = float(r.max_score)
-            r_weight = float(r.weight) if r.weight is not None else 20.0
-            re = result_entry_by_round_student.get((r.id, user.id))
+            r_max = _dec(r.max_score)
+            r_weight = _dec(r.weight, Decimal("20.00"))
+            re_item = result_entry_by_round_student.get((r.id, user.id))
             latest_v = latest_version_by_proj_round.get((project_id, r.id)) if project_id else None
 
-            if re and re.score is not None:
-                score_val = float(re.score)
+            if re_item and re_item.score is not None:
+                score_val = _dec(re_item.score)
                 total_student_marks += score_val
-                contrib = _compute_weighted_contribution(score_val, r_max, r_weight)
+                contrib = compute_weighted_contribution_decimal(score_val, r_max, r_weight)
                 total_weighted_marks += contrib
                 graded_rounds_count += 1
-                pct = round((score_val / r_max * 100.0), 2) if r_max > 0 else 0.0
-                fb = re.feedback or (re.review.feedback if re.review else None) or (latest_v.review.feedback if (latest_v and latest_v.review) else None)
-                reviewer = (re.review.reviewer.full_name if (re.review and re.review.reviewer) else None) or (latest_v.review.reviewer.full_name if (latest_v and latest_v.review and latest_v.review.reviewer) else None)
-                rev_date = (re.review.completed_at if re.review else None) or re.created_at
-                is_rel = bool(re.is_released)
+                pct = compute_percentage_decimal(score_val, r_max)
+                fb = re_item.feedback or (re_item.review.feedback if re_item.review else None) or (
+                    latest_v.review.feedback if (latest_v and latest_v.review) else None
+                )
+                reviewer = (re_item.review.reviewer.full_name if (re_item.review and re_item.review.reviewer) else None) or (
+                    latest_v.review.reviewer.full_name if (latest_v and latest_v.review and latest_v.review.reviewer) else None
+                )
+                rev_date = (re_item.review.completed_at if re_item.review else None) or re_item.created_at
+                is_rel = bool(re_item.is_released)
 
                 student_round_results[str(r.id)] = StudentRoundScoreDetail(
                     round_id=r.id,
@@ -290,20 +319,30 @@ def build_workspace_results(
                     criteria=r.description,
                     percentage=pct,
                     feedback=fb,
-                    reviewer_id=re.review.reviewer_id if re.review else None,
+                    reviewer_id=re_item.review.reviewer_id if re_item.review else None,
                     reviewer_name=reviewer,
                     review_date=rev_date,
                     status="GRADED",
+                    row_status=re_item.row_status,
+                    is_flagged=bool(re_item.is_flagged),
+                    flagged_reason=re_item.flagged_reason,
+                    is_withheld=bool(re_item.is_withheld),
+                    withheld_reason=re_item.withheld_reason,
                     is_released=is_rel,
-                    released_at=re.released_at,
-                    result_entry_id=re.id,
-                    history=_build_result_history(re, corrections_by_entry),
+                    released_at=re_item.released_at,
+                    result_entry_id=re_item.id,
+                    version=int(re_item.version or 1),
+                    history=_build_result_history(re_item, corrections_by_entry),
                 )
-            elif re:
-                fb = re.feedback or (re.review.feedback if re.review else None) or (latest_v.review.feedback if (latest_v and latest_v.review) else None)
-                reviewer = (re.review.reviewer.full_name if (re.review and re.review.reviewer) else None) or (latest_v.review.reviewer.full_name if (latest_v and latest_v.review and latest_v.review.reviewer) else None)
-                rev_date = (re.review.completed_at if re.review else None) or re.created_at
-                is_rel = bool(re.is_released)
+            elif re_item:
+                fb = re_item.feedback or (re_item.review.feedback if re_item.review else None) or (
+                    latest_v.review.feedback if (latest_v and latest_v.review) else None
+                )
+                reviewer = (re_item.review.reviewer.full_name if (re_item.review and re_item.review.reviewer) else None) or (
+                    latest_v.review.reviewer.full_name if (latest_v and latest_v.review and latest_v.review.reviewer) else None
+                )
+                rev_date = (re_item.review.completed_at if re_item.review else None) or re_item.created_at
+                is_rel = bool(re_item.is_released)
 
                 student_round_results[str(r.id)] = StudentRoundScoreDetail(
                     round_id=r.id,
@@ -315,22 +354,24 @@ def build_workspace_results(
                     criteria=r.description,
                     percentage=None,
                     feedback=fb,
-                    reviewer_id=re.review.reviewer_id if re.review else None,
+                    reviewer_id=re_item.review.reviewer_id if re_item.review else None,
                     reviewer_name=reviewer,
                     review_date=rev_date,
-                    status="PENDING",
+                    status="ABSENT" if re_item.row_status == RowStatus.ABSENT.value else "PENDING",
+                    row_status=re_item.row_status,
+                    is_flagged=bool(re_item.is_flagged),
+                    flagged_reason=re_item.flagged_reason,
+                    is_withheld=bool(re_item.is_withheld),
+                    withheld_reason=re_item.withheld_reason,
                     is_released=is_rel,
-                    released_at=re.released_at,
-                    result_entry_id=re.id,
-                    history=_build_result_history(re, corrections_by_entry),
+                    released_at=re_item.released_at,
+                    result_entry_id=re_item.id,
+                    version=int(re_item.version or 1),
+                    history=_build_result_history(re_item, corrections_by_entry),
                 )
             elif latest_v:
                 rev = latest_v.review
                 rev_status = rev.status if rev else latest_v.status
-                fb = rev.feedback if rev else None
-                reviewer = rev.reviewer.full_name if (rev and rev.reviewer) else None
-                rev_date = rev.completed_at if rev else None
-
                 student_round_results[str(r.id)] = StudentRoundScoreDetail(
                     round_id=r.id,
                     round_title=r.title,
@@ -340,11 +381,12 @@ def build_workspace_results(
                     weighted_contribution=None,
                     criteria=r.description,
                     percentage=None,
-                    feedback=fb,
+                    feedback=rev.feedback if rev else None,
                     reviewer_id=rev.reviewer_id if rev else None,
-                    reviewer_name=reviewer,
-                    review_date=rev_date,
+                    reviewer_name=rev.reviewer.full_name if (rev and rev.reviewer) else None,
+                    review_date=rev.completed_at if rev else None,
                     status=rev_status or "SUBMITTED",
+                    row_status=RowStatus.NOT_STARTED.value,
                     is_released=False,
                     released_at=None,
                     result_entry_id=None,
@@ -354,7 +396,6 @@ def build_workspace_results(
                 due_utc = _ensure_utc(r.due_date)
                 is_past_due = bool(due_utc and due_utc < now_utc)
                 missing_status = "MISSING" if (is_past_due or not r.is_open) else "NOT_SUBMITTED"
-
                 student_round_results[str(r.id)] = StudentRoundScoreDetail(
                     round_id=r.id,
                     round_title=r.title,
@@ -369,12 +410,12 @@ def build_workspace_results(
                     reviewer_name=None,
                     review_date=None,
                     status=missing_status,
+                    row_status=RowStatus.NOT_STARTED.value,
                     is_released=False,
                     released_at=None,
                     result_entry_id=None,
                 )
 
-        # Review Completion Status
         total_rounds_num = len(rounds)
         if total_rounds_num > 0 and graded_rounds_count == total_rounds_num:
             completion_status = "COMPLETED"
@@ -384,15 +425,14 @@ def build_workspace_results(
         else:
             completion_status = "PENDING"
 
-        if total_weight_configured > 0:
-            student_pct = round((total_weighted_marks / total_weight_configured) * 100.0, 2)
+        if total_weight_configured > Decimal("0"):
+            student_pct = compute_percentage_decimal(total_weighted_marks, total_weight_configured)
         else:
-            student_pct = round((total_student_marks / total_possible_max * 100.0), 2) if total_possible_max > 0 else 0.0
+            student_pct = compute_percentage_decimal(total_student_marks, total_possible_max)
         total_pct_sum += student_pct
 
-        # Final Result Status
         if completion_status == "COMPLETED":
-            if student_pct >= 60.0:
+            if student_pct >= Decimal("60.00"):
                 final_status = "PASS"
                 passed_count += 1
             else:
@@ -413,10 +453,10 @@ def build_workspace_results(
                 project_id=project_id,
                 project_topic=project_topic,
                 rounds=student_round_results,
-                total_marks=round(total_student_marks, 2),
-                max_marks=round(total_possible_max, 2),
-                weighted_total=round(total_weighted_marks, 2),
-                weighted_max_possible=total_weight_configured,
+                total_marks=total_student_marks.quantize(QUANT_2DP),
+                max_marks=total_possible_max.quantize(QUANT_2DP),
+                weighted_total=total_weighted_marks.quantize(QUANT_2DP),
+                weighted_max_possible=total_weight_configured.quantize(QUANT_2DP),
                 percentage=student_pct,
                 review_completion_status=completion_status,
                 final_result_status=final_status,
@@ -425,8 +465,13 @@ def build_workspace_results(
 
     total_students = len(students_list)
     total_groups = len(group_ids)
-    avg_pct = round(total_pct_sum / total_students, 2) if total_students > 0 else 0.0
-    pass_rate = round(passed_count / completed_count * 100.0, 2) if completed_count > 0 else (round(passed_count / total_students * 100.0, 2) if total_students > 0 else 0.0)
+    avg_pct = (total_pct_sum / Decimal(total_students)).quantize(QUANT_2DP) if total_students > 0 else Decimal("0.00")
+    if completed_count > 0:
+        pass_rate = ((Decimal(passed_count) / Decimal(completed_count)) * Decimal("100")).quantize(QUANT_2DP)
+    elif total_students > 0:
+        pass_rate = ((Decimal(passed_count) / Decimal(total_students)) * Decimal("100")).quantize(QUANT_2DP)
+    else:
+        pass_rate = Decimal("0.00")
 
     summary = WorkspaceResultsSummaryStats(
         total_students=total_students,
@@ -434,48 +479,48 @@ def build_workspace_results(
         completed_students=completed_count,
         average_percentage=avg_pct,
         pass_rate=pass_rate,
-        total_weight_configured=total_weight_configured,
+        total_weight_configured=total_weight_configured.quantize(QUANT_2DP),
         weight_warning=weight_warning,
     )
-
     for rh in round_headers:
         rh.total_count = total_students
 
     return ws, round_headers, students_list, summary
 
 
-# --- WORKSPACE RESULTS DASHBOARD & CSV ENDPOINTS ---
+# --- WORKSPACE RESULTS DASHBOARD & STREAMING CSV EXPORT ---
 
 @router.get("/workspace/{workspace_id}", response_model=WorkspaceResultsResponse)
 def get_workspace_results_dashboard(
     workspace_id: str,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """
-    Dedicated results endpoint for staff to view all groups and individual student marks
-    across all dynamically configured review rounds for a managed workspace.
-    """
     ws, rounds, students, summary = build_workspace_results(db, workspace_id, current_staff.id)
-
+    total = len(students)
+    page_students = students[offset : offset + limit]
     return WorkspaceResultsResponse(
         workspace_id=ws.id,
         workspace_name=ws.name,
         total_weight_configured=summary.total_weight_configured,
         weight_warning=summary.weight_warning,
         rounds=rounds,
-        students=students,
+        students=page_students,
         summary=summary,
+        **build_offset_meta(total, limit, offset),
     )
+
 
 def _sanitize_csv_cell(value) -> str:
     """Prevent CSV formula injection (DDE/Excel/Calc) by prefixing dangerous leading characters."""
     if value is None:
         return ""
-    text = str(value)
-    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + text
-    return text
+    text_val = str(value)
+    if text_val and text_val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text_val
+    return text_val
 
 
 @router.get("/workspace/{workspace_id}/export-csv")
@@ -484,111 +529,19 @@ def export_workspace_results_csv(
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """
-    Downloads a single, workspace-wide UTF-8 CSV containing individual student marks,
-    feedback, reviewer names, review dates, and overall completion/grading totals.
-    - Missing marks are strictly empty strings, distinguished from 0.0 marks.
-    - Properly escapes commas, quotes, and multiline text.
-    - Includes UTF-8 BOM for universal spreadsheet compatibility.
-    """
-    ws, rounds, students, summary = build_workspace_results(db, workspace_id, current_staff.id)
+    """Streaming UTF-8 BOM CSV export with formula-injection neutralization and row cap."""
+    ws, rounds, students, _summary = build_workspace_results(db, workspace_id, current_staff.id)
+    if len(students) > settings.CSV_EXPORT_MAX_ROWS:
+        raise ResultsDomainError(
+            400,
+            "EXPORT_ROW_LIMIT_EXCEEDED",
+            f"Export exceeds maximum allowed row count ({settings.CSV_EXPORT_MAX_ROWS}). Filter by round or group.",
+        )
 
-    output = io.StringIO()
-    writer = csv.writer(output, quoting=csv.QUOTE_MINIMAL, lineterminator="\r\n")
-
-    # CSV Header Row
-    headers = [
-        "Group Number",
-        "Group Name",
-        "Project Topic",
-        "Student Name",
-        "Roll Number",
-    ]
-    for idx, r in enumerate(rounds, 1):
-        headers.extend([
-            f"Review Round {idx} Marks",
-            f"Review Round {idx} Feedback",
-            f"Review Round {idx} Reviewer",
-            f"Review Round {idx} Date",
-        ])
-    headers.extend([
-        "Individual Total Marks",
-        "Maximum Possible Marks",
-        "Percentage",
-        "Review Completion Status",
-        "Final Result Status",
-    ])
-    writer.writerow([_sanitize_csv_cell(h) for h in headers])
-
-    # Student Data Rows (One row per student)
-    # Group rows so that the group metadata appears on the first student of the group,
-    # grouping the group as one whole (matching reference layout).
-    seen_groups = set()
-    for s in students:
-        is_first_in_group = s.group_id not in seen_groups
-        seen_groups.add(s.group_id)
-
-        group_num_val = str(s.group_number or s.group_id)
-
-        if is_first_in_group:
-            row = [
-                group_num_val,
-                s.group_name,
-                s.project_topic,
-                s.student_name,
-                s.roll_number,
-            ]
-        else:
-            row = [
-                "",
-                "",
-                "",
-                s.student_name,
-                s.roll_number,
-            ]
-        has_any_score = False
-        for r in rounds:
-            r_res = s.rounds.get(str(r.id))
-            if r_res and r_res.score is not None:
-                row.append(f"{r_res.score:.2f}")
-                has_any_score = True
-            else:
-                row.append("")  # Strictly empty string for missing marks
-
-            row.append(r_res.feedback or "" if r_res else "")
-            row.append(r_res.reviewer_name or "" if r_res else "")
-
-            if r_res and r_res.review_date:
-                rev_d_str = r_res.review_date.strftime("%Y-%m-%d")
-            else:
-                rev_d_str = ""
-            row.append(rev_d_str)
-
-        if not has_any_score and s.review_completion_status == "PENDING":
-            row.extend([
-                "",
-                f"{s.max_marks:.2f}",
-                "",
-                "PENDING",
-                "PENDING",
-            ])
-        else:
-            row.extend([
-                f"{s.total_marks:.2f}",
-                f"{s.max_marks:.2f}",
-                f"{s.percentage:.1f}%",
-                s.review_completion_status,
-                s.final_result_status,
-            ])
-        writer.writerow([_sanitize_csv_cell(cell) for cell in row])
-
-    # Prepend UTF-8 BOM for Excel / universal spreadsheet compatibility
-    csv_bytes = ("\ufeff" + output.getvalue()).encode("utf-8")
     export_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     clean_ws_id = ws.id.replace("/", "_").replace("\\", "_")
     filename = f"NexaVault_Results_{clean_ws_id}_{export_date}.csv"
 
-    # Log export in audit trail
     log_audit(
         db=db,
         actor_id=current_staff.id,
@@ -604,8 +557,67 @@ def export_workspace_results_csv(
     )
     db.commit()
 
-    return Response(
-        content=csv_bytes,
+    def _generate_csv():
+        buf = io.StringIO()
+        writer = csv.writer(buf, quoting=csv.QUOTE_MINIMAL, lineterminator="\r\n")
+        headers = ["Group Number", "Group Name", "Project Topic", "Student Name", "Roll Number"]
+        for idx, _r in enumerate(rounds, 1):
+            headers.extend([
+                f"Review Round {idx} Marks",
+                f"Review Round {idx} Feedback",
+                f"Review Round {idx} Reviewer",
+                f"Review Round {idx} Date",
+            ])
+        headers.extend([
+            "Individual Total Marks",
+            "Maximum Possible Marks",
+            "Percentage",
+            "Review Completion Status",
+            "Final Result Status",
+        ])
+        writer.writerow([_sanitize_csv_cell(h) for h in headers])
+        yield ("\ufeff" + buf.getvalue()).encode("utf-8")
+        buf.seek(0)
+        buf.truncate(0)
+
+        seen_groups = set()
+        for s in students:
+            is_first_in_group = s.group_id not in seen_groups
+            seen_groups.add(s.group_id)
+            group_num_val = str(s.group_number or s.group_id)
+            if is_first_in_group:
+                row = [group_num_val, s.group_name, s.project_topic, s.student_name, s.roll_number]
+            else:
+                row = ["", "", "", s.student_name, s.roll_number]
+            has_any_score = False
+            for r in rounds:
+                r_res = s.rounds.get(str(r.id))
+                if r_res and r_res.score is not None:
+                    row.append(f"{r_res.score:.2f}")
+                    has_any_score = True
+                else:
+                    row.append("")
+                row.append(r_res.feedback or "" if r_res else "")
+                row.append(r_res.reviewer_name or "" if r_res else "")
+                row.append(r_res.review_date.strftime("%Y-%m-%d") if (r_res and r_res.review_date) else "")
+
+            if not has_any_score and s.review_completion_status == "PENDING":
+                row.extend(["", f"{s.max_marks:.2f}", "", "PENDING", "PENDING"])
+            else:
+                row.extend([
+                    f"{s.total_marks:.2f}",
+                    f"{s.max_marks:.2f}",
+                    f"{s.percentage:.1f}%",
+                    s.review_completion_status,
+                    s.final_result_status,
+                ])
+            writer.writerow([_sanitize_csv_cell(cell) for cell in row])
+            yield buf.getvalue().encode("utf-8")
+            buf.seek(0)
+            buf.truncate(0)
+
+    return StreamingResponse(
+        _generate_csv(),
         media_type="text/csv; charset=utf-8",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
@@ -614,25 +626,17 @@ def export_workspace_results_csv(
     )
 
 
-# --- EXISTING STUDENT & CORRECTION ENDPOINTS ---
+# --- STUDENT RESULTS (ALWAYS DB AUTHORITATIVE, NEVER CACHED) ---
 
 @router.get("/me", response_model=StudentResultsSummary)
 def get_my_released_results(
     db: Session = Depends(get_db),
-    current_student: User = Depends(get_current_student)
+    current_student: User = Depends(get_current_student),
 ):
     """
-    Returns the student's individual released results across all past and present rounds.
-    - Strictly filters `is_released == True`.
-    - Unreleased marks and peer student scores are NEVER exposed.
-    - Former group members retain access to their own historical released scores.
+    Returns the student's own released, non-withheld results directly from PostgreSQL.
+    Never reads marks from cache. Never exposes flags, withheld reasons, missing counts, or peers.
     """
-    c_key = key_results_me(current_student.id)
-    cached = cache.get(c_key)
-    if cached is not None:
-        return StudentResultsSummary(**cached)
-
-    # 1. Discover all workspaces and projects the student is enrolled in
     memberships = db.query(GroupMembership).filter(GroupMembership.user_id == current_student.id).all()
     group_ids = [m.group_id for m in memberships]
 
@@ -644,9 +648,7 @@ def get_my_released_results(
     ) if group_ids else []
 
     projects = (
-        db.query(Project)
-        .filter(Project.group_id.in_(group_ids))
-        .all()
+        db.query(Project).filter(Project.group_id.in_(group_ids)).all()
     ) if group_ids else []
     proj_by_ws = {p.workspace_id: p for p in projects}
 
@@ -665,17 +667,24 @@ def get_my_released_results(
             "results": [],
         }
 
-    # 2. Query authorized released results for current student
     released_entries = (
         db.query(ResultEntry)
         .options(
             joinedload(ResultEntry.round).joinedload(ReviewRound.workspace),
             joinedload(ResultEntry.review).joinedload(Review.reviewer),
-            joinedload(ResultEntry.review).joinedload(Review.submission_version).joinedload(SubmissionVersion.submission).joinedload(Submission.project),
+            joinedload(ResultEntry.review)
+            .joinedload(Review.submission_version)
+            .joinedload(SubmissionVersion.submission)
+            .joinedload(Submission.project),
         )
         .join(ReviewRound, ResultEntry.round_id == ReviewRound.id)
-        .filter(ResultEntry.student_id == current_student.id, ResultEntry.is_released == True)
-        .order_by(ReviewRound.order_index.asc(), ResultEntry.released_at.asc())
+        .filter(
+            ResultEntry.student_id == current_student.id,
+            ResultEntry.is_released == True,
+            ResultEntry.is_withheld == False,
+            ResultEntry.score.isnot(None),
+        )
+        .order_by(ReviewRound.order_index.asc(), ResultEntry.released_at.asc(), ResultEntry.id.asc())
         .all()
     )
 
@@ -686,24 +695,24 @@ def get_my_released_results(
             db.query(ResultCorrection)
             .options(joinedload(ResultCorrection.corrected_by))
             .filter(ResultCorrection.result_entry_id.in_(released_ids))
-            .order_by(ResultCorrection.created_at.asc())
+            .order_by(ResultCorrection.created_at.asc(), ResultCorrection.id.asc())
             .all()
         )
         for corr in corrections:
             corrections_by_entry.setdefault(corr.result_entry_id, []).append(corr)
 
     results_list = []
-    total_earned = 0.0
-    total_possible = 0.0
+    total_earned = Decimal("0.00")
+    total_possible = Decimal("0.00")
     released_by_round = {}
 
     for entry in released_entries:
         round_obj = entry.round
-        score_val = float(entry.score)
-        max_val = float(round_obj.max_score) if round_obj else 100.0
-        weight_val = float(round_obj.weight) if (round_obj and round_obj.weight is not None) else 20.0
-        contrib_val = _compute_weighted_contribution(score_val, max_val, weight_val)
-        pct = (score_val / max_val * 100.0) if max_val > 0 else 0.0
+        score_val = _dec(entry.score)
+        max_val = _dec(round_obj.max_score) if round_obj else Decimal("100.00")
+        weight_val = _dec(round_obj.weight, Decimal("20.00")) if round_obj else Decimal("20.00")
+        contrib_val = compute_weighted_contribution_decimal(score_val, max_val, weight_val)
+        pct = compute_percentage_decimal(score_val, max_val)
 
         total_earned += score_val
         total_possible += max_val
@@ -745,19 +754,17 @@ def get_my_released_results(
             weight=weight_val,
             weighted_contribution=contrib_val,
             criteria=round_obj.description if round_obj else None,
-            percentage=round(pct, 2),
+            percentage=pct,
             feedback=fb,
             status="PUBLISHED",
             reviewer_name=rev_name,
             released_at=entry.released_at,
             history=hist,
         )
-
         results_list.append(res_item)
         released_by_round[(ws_id, entry.round_id)] = res_item
         ws_map[ws_id]["results"].append(res_item)
 
-    # 3. Load all configured rounds per workspace so unpublished rounds appear neutrally
     all_ws_ids = list(ws_map.keys())
     rounds_by_ws = {}
     if all_ws_ids:
@@ -770,34 +777,33 @@ def get_my_released_results(
         for r in all_rounds:
             rounds_by_ws.setdefault(r.workspace_id, []).append(r)
 
-    # 4. Assemble workspace result groups (weighted totals strictly from published rounds only)
     workspace_groups = []
     for wid, wdata in ws_map.items():
         w_results = wdata["results"]
         ws_rounds = rounds_by_ws.get(wid, [])
 
-        w_earned = sum(r.score for r in w_results)
-        w_possible = sum(r.max_score for r in w_results)
-        w_weighted_earned = round(sum(r.weighted_contribution for r in w_results), 2)
-        w_weighted_pub_max = round(sum(r.weight for r in w_results), 2)
-        w_weighted_configured = round(
-            sum(float(r.weight if r.weight is not None else 20.0) for r in ws_rounds), 2
-        ) if ws_rounds else w_weighted_pub_max
-
-        w_pct = (w_weighted_earned / w_weighted_pub_max * 100.0) if w_weighted_pub_max > 0 else 0.0
+        w_earned = sum((r.score for r in w_results), Decimal("0.00"))
+        w_possible = sum((r.max_score for r in w_results), Decimal("0.00"))
+        w_weighted_earned = sum((r.weighted_contribution for r in w_results), Decimal("0.00"))
+        w_weighted_pub_max = sum((r.weight for r in w_results), Decimal("0.00"))
+        w_weighted_configured = (
+            sum((_dec(r.weight, Decimal("20.00")) for r in ws_rounds), Decimal("0.00"))
+            if ws_rounds else w_weighted_pub_max
+        )
+        w_pct = compute_percentage_decimal(w_weighted_earned, w_weighted_pub_max)
 
         round_overviews: List[StudentRoundOverviewItem] = []
         if ws_rounds:
             for r in ws_rounds:
                 pub = released_by_round.get((wid, r.id))
-                r_weight = float(r.weight) if r.weight is not None else 20.0
+                r_weight = _dec(r.weight, Decimal("20.00"))
                 if pub:
                     round_overviews.append(
                         StudentRoundOverviewItem(
                             round_id=r.id,
                             round_title=r.title,
                             round_order=r.order_index,
-                            max_score=float(r.max_score),
+                            max_score=_dec(r.max_score),
                             weight=r_weight,
                             criteria=r.description,
                             publication_status="PUBLISHED",
@@ -811,13 +817,12 @@ def get_my_released_results(
                         )
                     )
                 else:
-                    # Strictly neutral: NO score, NO feedback, NO internal draft status
                     round_overviews.append(
                         StudentRoundOverviewItem(
                             round_id=r.id,
                             round_title=r.title,
                             round_order=r.order_index,
-                            max_score=float(r.max_score),
+                            max_score=_dec(r.max_score),
                             weight=r_weight,
                             criteria=r.description,
                             publication_status="NOT_YET_PUBLISHED",
@@ -868,12 +873,12 @@ def get_my_released_results(
                 workspace_term=wdata["workspace_term"],
                 project_id=wdata["project_id"],
                 project_name=wdata["project_name"],
-                total_earned=round(w_earned, 2),
-                total_possible=round(w_possible, 2),
-                weighted_earned=w_weighted_earned,
-                weighted_published_max=w_weighted_pub_max,
-                weighted_total_configured=w_weighted_configured,
-                percentage=round(w_pct, 2),
+                total_earned=w_earned.quantize(QUANT_2DP),
+                total_possible=w_possible.quantize(QUANT_2DP),
+                weighted_earned=w_weighted_earned.quantize(QUANT_2DP),
+                weighted_published_max=w_weighted_pub_max.quantize(QUANT_2DP),
+                weighted_total_configured=w_weighted_configured.quantize(QUANT_2DP),
+                percentage=w_pct,
                 has_pending_rounds=has_pending,
                 total_label=total_label,
                 published_rounds_count=pub_rounds_cnt,
@@ -883,19 +888,19 @@ def get_my_released_results(
             )
         )
 
-    workspace_groups.sort(key=lambda wg: wg.workspace_name)
+    workspace_groups.sort(key=lambda wg: (wg.workspace_name, wg.workspace_id))
+    cumulative_pct = compute_percentage_decimal(total_earned, total_possible)
 
-    cumulative_pct = (total_earned / total_possible * 100.0) if total_possible > 0 else 0.0
-
-    summary = StudentResultsSummary(
-        total_earned=round(total_earned, 2),
-        total_possible=round(total_possible, 2),
-        cumulative_percentage=round(cumulative_pct, 2),
+    return StudentResultsSummary(
+        total_earned=total_earned.quantize(QUANT_2DP),
+        total_possible=total_possible.quantize(QUANT_2DP),
+        cumulative_percentage=cumulative_pct,
         results=results_list,
         workspaces=workspace_groups,
     )
-    cache.set(c_key, summary.model_dump(), ttl=60, tags=[f"user:{current_student.id}:results", f"results:{current_student.id}"])
-    return summary
+
+
+# --- CORRECTION ENDPOINT (PUBLISHED / CORRECTED ONLY) ---
 
 @router.patch("/{entry_id}/correct", response_model=ResultCorrectionResponse)
 def correct_result_score(
@@ -904,298 +909,173 @@ def correct_result_score(
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """
-    Staff corrects an already-approved score.
-    Old score, new score, and reason are recorded in the audit log and ResultCorrection table.
-    """
     if not can_correct_result(db, current_staff.id, entry_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Result entry not found or access denied."
+            detail="Result entry not found or access denied.",
         )
 
-    entry = db.query(ResultEntry).filter(ResultEntry.id == entry_id).first()
-    if not entry:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Result entry not found.")
-
-    round_obj = entry.round
-    max_score = float(round_obj.max_score) if round_obj else 100.0
-
-    if payload.new_score < 0 or payload.new_score > max_score:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"New score {payload.new_score} is out of valid range (0 <= score <= {max_score})."
-        )
-
-    old_score_val = float(entry.score)
-
-    correction = ResultCorrection(
-        result_entry_id=entry.id,
-        corrected_by_id=current_staff.id,
-        old_score=old_score_val,
+    correction = correct_result_entry(
+        db,
+        entry_id,
+        current_staff.id,
         new_score=payload.new_score,
+        component_scores=payload.component_scores,
         reason=payload.reason,
+        expected_version=payload.expected_version,
     )
-    db.add(correction)
-
-    entry.score = payload.new_score
-    if round_obj and entry.is_released:
-        round_obj.result_status = "CORRECTED"
-        round_obj.updated_at = datetime.now(timezone.utc)
-
-    ws_id = round_obj.workspace_id if round_obj else None
-
-    log_audit(
-        db=db,
-        actor_id=current_staff.id,
-        action_type="score_corrected",
-        category="ASSESSMENT",
-        status="SUCCESS",
-        entity_type="result_entry",
-        entity_id=entry.id,
-        workspace_id=ws_id,
-        old_value={"score": old_score_val},
-        new_value={"score": payload.new_score, "reason": payload.reason},
-    )
-
-    db.commit()
-    db.refresh(correction)
-    invalidate_results(entry.student_id)
-    cache.invalidate_prefix("project:progress:")
-
+    entry = db.query(ResultEntry).filter(ResultEntry.id == entry_id).first()
     return ResultCorrectionResponse(
         id=correction.id,
         result_entry_id=correction.result_entry_id,
         corrected_by_id=correction.corrected_by_id,
         corrected_by_name=current_staff.full_name,
-        old_score=float(correction.old_score),
-        new_score=float(correction.new_score),
+        old_score=_dec(correction.old_score),
+        new_score=_dec(correction.new_score),
         reason=correction.reason,
+        version=int(entry.version or 1) if entry else 1,
         created_at=correction.created_at,
     )
 
 
-# --- STAFF RESULTS PUBLICATION / RELEASE WORKFLOW ---
+# --- ATOMIC, CONFIRMED, IDEMPOTENT, RATE-LIMITED PUBLISH ENDPOINTS ---
 
 @router.post("/workspace/{workspace_id}/rounds/{round_id}/publish", response_model=PublishRoundResultsResponse)
+@limiter.limit(settings.RATE_LIMIT_PUBLISH)
 def publish_round_results(
+    request: Request,
     workspace_id: str,
     round_id: int,
+    payload: Optional[PublishRoundRequest] = None,
+    idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """
-    Staff explicitly publishes/releases results for all evaluated submissions in a review round.
-    Validates grades, sets is_released = True transactionally, logs audit trail, and invalidates caches.
-    Safe and idempotent for repeated calls.
-    """
-    if not can_access_workspace(db, current_staff.id, workspace_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Workspace not found or access denied."
-        )
-
-    round_obj = (
-        db.query(ReviewRound)
-        .filter(ReviewRound.id == round_id, ReviewRound.workspace_id == workspace_id)
-        .first()
-    )
-    if not round_obj:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Review round #{round_id} not found in workspace {workspace_id}."
-        )
-
-    max_score = float(round_obj.max_score)
-
-    # Fetch all result entries for this round
-    entries = db.query(ResultEntry).filter(ResultEntry.round_id == round_id).all()
-    if not entries:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No evaluated grades exist for this review round yet. Evaluate submissions before publishing."
-        )
-
-    # Validate that none of the scores are invalid or incomplete
-    for entry in entries:
-        if entry.score is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Incomplete grading detected: Student #{entry.student_id} has a null score."
-            )
-        score_val = float(entry.score)
-        if score_val < 0 or score_val > max_score:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid score {score_val} detected for student #{entry.student_id}. Score must be between 0 and {max_score}."
-            )
-
-    unreleased = [e for e in entries if not e.is_released]
-    now = datetime.now(timezone.utc)
-
-    for entry in unreleased:
-        entry.is_released = True
-        entry.released_at = now
-    if round_obj.result_status != "CORRECTED":
-        round_obj.result_status = "PUBLISHED"
-    round_obj.updated_at = now
-
-    # Audit logging
-    log_audit(
-        db=db,
-        actor_id=current_staff.id,
-        action_type="results_published",
-        category="ASSESSMENT",
-        status="SUCCESS",
-        entity_type="review_round",
-        entity_id=round_obj.id,
-        workspace_id=workspace_id,
-        resource_name=f"Round Results: {round_obj.title}",
-        description=f"Staff {current_staff.full_name} published {len(entries)} grades for round '{round_obj.title}'",
-        details=f"Released {len(unreleased)} newly published results out of {len(entries)} total grades.",
-    )
-
-    db.commit()
-
-    # Invalidate relevant caches
-    invalidate_results()
-    invalidate_workspace(workspace_id)
-    cache.invalidate_prefix("project:progress:")
-
-    already_published = len(unreleased) == 0
-    msg = (
-        f"All {len(entries)} results for round '{round_obj.title}' are already published."
-        if already_published
-        else f"Successfully published {len(unreleased)} results for round '{round_obj.title}'."
-    )
-
-    return PublishRoundResultsResponse(
-        workspace_id=workspace_id,
-        round_id=round_obj.id,
-        round_title=round_obj.title,
-        published_count=len(entries),
-        already_published=already_published,
-        message=msg,
+    confirm_flag = bool(payload.confirm) if payload is not None else False
+    idem_key = (idempotency_key_header or (payload.idempotency_key if payload else None) or "").strip() or None
+    return publish_round_atomic(
+        db,
+        workspace_id,
+        round_id,
+        current_staff.id,
+        confirm=confirm_flag,
+        idempotency_key=idem_key,
     )
 
 
 @router.post("/workspace/{workspace_id}/publish", response_model=PublishRoundResultsResponse)
+@limiter.limit(settings.RATE_LIMIT_PUBLISH)
 def publish_all_workspace_results(
+    request: Request,
     workspace_id: str,
+    payload: Optional[PublishRoundRequest] = None,
+    idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """
-    Staff publishes/releases all evaluated grades across all review rounds for a workspace.
-    Safe and idempotent for repeated calls.
-    """
+    """Publishes all APPROVED rounds in a workspace atomically (explicit confirmation required)."""
     if not can_access_workspace(db, current_staff.id, workspace_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Workspace not found or access denied."
+            detail="Workspace not found or access denied.",
+        )
+    if not (payload and payload.confirm):
+        raise ResultsDomainError(
+            400,
+            "CONFIRMATION_REQUIRED",
+            "Explicit confirmation (confirm=true) is required to publish workspace results.",
         )
 
-    rounds = db.query(ReviewRound).filter(ReviewRound.workspace_id == workspace_id).all()
-    if not rounds:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No review rounds found in workspace."
-        )
-
-    round_ids = [r.id for r in rounds]
-    entries = db.query(ResultEntry).filter(ResultEntry.round_id.in_(round_ids)).all()
-    if not entries:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No evaluated grades exist in this workspace to publish."
-        )
-
-    round_map = {r.id: r for r in rounds}
-    for entry in entries:
-        r_obj = round_map.get(entry.round_id)
-        max_s = float(r_obj.max_score) if r_obj else 100.0
-        if entry.score is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Incomplete grading detected: Student #{entry.student_id} has null score."
-            )
-        s_val = float(entry.score)
-        if s_val < 0 or s_val > max_s:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid score {s_val} for student #{entry.student_id} (max {max_s})."
-            )
-
-    unreleased = [e for e in entries if not e.is_released]
-    now = datetime.now(timezone.utc)
-    for entry in unreleased:
-        entry.is_released = True
-        entry.released_at = now
-    for r in rounds:
-        if r.result_status != "CORRECTED":
-            r.result_status = "PUBLISHED"
-        r.updated_at = now
-
-    log_audit(
-        db=db,
-        actor_id=current_staff.id,
-        action_type="results_published",
-        category="ASSESSMENT",
-        status="SUCCESS",
-        entity_type="workspace",
-        entity_id=None,
-        workspace_id=workspace_id,
-        resource_name=f"Workspace Results: {workspace_id}",
-        description=f"Staff {current_staff.full_name} published all results ({len(entries)} entries) for workspace",
-        details=f"Released {len(unreleased)} newly published results out of {len(entries)} total.",
+    rounds = (
+        db.query(ReviewRound)
+        .filter(ReviewRound.workspace_id == workspace_id)
+        .order_by(ReviewRound.order_index.asc(), ReviewRound.id.asc())
+        .all()
     )
+    if not rounds:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No review rounds found in workspace.")
 
+    approved_or_published = [
+        r for r in rounds if r.result_status in (RoundStatus.APPROVED.value, RoundStatus.PUBLISHED.value, RoundStatus.CORRECTED.value)
+    ]
+    if not approved_or_published:
+        raise ResultsDomainError(
+            409,
+            "NO_APPROVED_ROUNDS",
+            "No APPROVED rounds are ready for publication. Submit and approve rounds before publishing.",
+        )
+
+    idem_base = (idempotency_key_header or (payload.idempotency_key if payload else None) or "").strip() or None
+    total_published = 0
+    all_already = True
+    for r in approved_or_published:
+        r_key = f"{idem_base}:r{r.id}" if idem_base else None
+        res = publish_round_atomic(
+            db, workspace_id, r.id, current_staff.id, confirm=True, idempotency_key=r_key, commit=False
+        )
+        total_published += res.published_count
+        if not res.already_published:
+            all_already = False
     db.commit()
-
     invalidate_results()
     invalidate_workspace(workspace_id)
     cache.invalidate_prefix("project:progress:")
 
-    already_published = len(unreleased) == 0
-    msg = (
-        f"All {len(entries)} workspace results are already published."
-        if already_published
-        else f"Successfully published {len(unreleased)} results across {len(rounds)} rounds."
-    )
-
     return PublishRoundResultsResponse(
         workspace_id=workspace_id,
         round_id=None,
-        round_title="All Rounds",
-        published_count=len(entries),
-        already_published=already_published,
-        message=msg,
+        round_title="All Approved Rounds",
+        published_count=total_published,
+        already_published=all_already,
+        message=(
+            f"All {total_published} approved workspace results are already published."
+            if all_already
+            else f"Successfully published {total_published} results across {len(approved_or_published)} approved round(s)."
+        ),
     )
 
 
-# --- STAFF RESULTS OVERVIEW, GROUP-WISE HIERARCHY, MARKS ENTRY & LIFECYCLE ---
+# --- STAFF RESULTS OVERVIEW, GROUP-WISE HIERARCHY, MARKS ENTRY, SOFT CLEAR & LIFECYCLE ---
 
 @router.get("/staff/overview", response_model=StaffResultsOverviewResponse)
 def get_staff_results_overview_endpoint(
     academic_year: Optional[str] = Query(default=None),
     status_filter: Optional[str] = Query(default=None, alias="status"),
     search: Optional[str] = Query(default=None),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """Staff Results Overview: KPIs, academic year selector, and workspace evaluation records."""
-    return get_staff_results_overview(db, current_staff.id, academic_year, status_filter, search)
+    overview = get_staff_results_overview(db, current_staff.id, academic_year, status_filter, search)
+    total = len(overview.records)
+    meta = build_offset_meta(total, limit, offset)
+    return overview.model_copy(
+        update={
+            "records": overview.records[offset : offset + limit],
+            **meta,
+        }
+    )
 
 
 @router.get("/workspace/{workspace_id}/rounds/{round_id}/groups", response_model=RoundGroupResultsResponse)
 def get_round_group_results_endpoint(
     workspace_id: str,
     round_id: int,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """Group-wise results: Workspace -> Evaluation Round -> Group ID ASC -> Roll Number ASC."""
-    return get_round_group_results(db, workspace_id, round_id, current_staff.id)
+    resp = get_round_group_results(db, workspace_id, round_id, current_staff.id)
+    total = len(resp.groups)
+    meta = build_offset_meta(total, limit, offset)
+    return resp.model_copy(
+        update={
+            "groups": resp.groups[offset : offset + limit],
+            **meta,
+        }
+    )
 
 
 @router.put("/workspace/{workspace_id}/rounds/{round_id}/components", response_model=List[AssessmentComponentSchema])
@@ -1206,8 +1086,9 @@ def configure_round_components_endpoint(
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """Configure Individual and Group-Shared assessment components for a review round."""
-    return configure_round_components(db, workspace_id, round_id, current_staff.id, payload.components)
+    return configure_round_components(
+        db, workspace_id, round_id, current_staff.id, payload.components, expected_version=payload.expected_version
+    )
 
 
 @router.put("/workspace/{workspace_id}/rounds/{round_id}/marks", response_model=RoundMarksBulkSaveResponse)
@@ -1218,36 +1099,86 @@ def save_round_marks_endpoint(
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """Bulk save / autosave individual and group-shared marks for a review round."""
-    return save_round_marks(db, workspace_id, round_id, current_staff.id, payload.entries)
+    return save_round_marks(
+        db,
+        workspace_id,
+        round_id,
+        current_staff.id,
+        payload.entries,
+        source=payload.source,
+        expected_round_version=payload.expected_round_version,
+    )
 
 
 @router.post("/workspace/{workspace_id}/rounds/{round_id}/import-csv", response_model=RoundMarksBulkSaveResponse)
+@limiter.limit(settings.RATE_LIMIT_IMPORT)
 async def import_round_marks_csv_endpoint(
+    request: Request,
     workspace_id: str,
     round_id: int,
     file: UploadFile = File(...),
+    idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """Import marks from a CSV file matching roll_number or student_email."""
     if file.filename and not file.filename.lower().endswith(".csv"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only .csv files are accepted for marks import.",
-        )
+        raise ResultsDomainError(400, "INVALID_FILE_TYPE", "Only .csv files are accepted for marks import.")
     max_csv_bytes = 2 * 1024 * 1024
     raw_bytes = await file.read(max_csv_bytes + 1)
     if len(raw_bytes) > max_csv_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="CSV file exceeds maximum allowed size of 2 MB.",
-        )
+        raise ResultsDomainError(400, "FILE_TOO_LARGE", "CSV file exceeds maximum allowed size of 2 MB.")
     try:
         csv_text = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
         csv_text = raw_bytes.decode("latin-1")
-    return import_round_marks_csv(db, workspace_id, round_id, current_staff.id, csv_text)
+    idem_key = (idempotency_key_header or "").strip() or None
+    return import_round_marks_csv(db, workspace_id, round_id, current_staff.id, csv_text, idempotency_key=idem_key)
+
+
+@router.post("/workspace/{workspace_id}/rounds/{round_id}/students/{student_id}/clear-marks")
+def clear_student_marks_endpoint(
+    workspace_id: str,
+    round_id: int,
+    student_id: int,
+    payload: ClearStudentMarksRequest,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    return clear_student_marks(
+        db,
+        workspace_id,
+        round_id,
+        student_id,
+        current_staff.id,
+        reason=payload.reason,
+        component_id=payload.component_id,
+        expected_version=payload.expected_version,
+    )
+
+
+@router.patch("/workspace/{workspace_id}/rounds/{round_id}/students/{student_id}/row-meta")
+def update_student_row_meta_endpoint(
+    workspace_id: str,
+    round_id: int,
+    student_id: int,
+    payload: RowMetaUpdateRequest,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    return update_student_row_meta(
+        db,
+        workspace_id,
+        round_id,
+        student_id,
+        current_staff.id,
+        is_absent=payload.is_absent,
+        absent_reason=payload.absent_reason,
+        is_flagged=payload.is_flagged,
+        flagged_reason=payload.flagged_reason,
+        is_withheld=payload.is_withheld,
+        withheld_reason=payload.withheld_reason,
+        expected_version=payload.expected_version,
+    )
 
 
 @router.post("/workspace/{workspace_id}/rounds/{round_id}/submit-review", response_model=RoundLifecycleResponse)
@@ -1258,9 +1189,14 @@ def submit_round_for_review_endpoint(
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """Submit completed round evaluations for review (Draft -> Under Review)."""
     return transition_round_lifecycle(
-        db, workspace_id, round_id, current_staff.id, "SUBMIT_REVIEW", payload.notes if payload else None
+        db,
+        workspace_id,
+        round_id,
+        current_staff.id,
+        RoundAction.SUBMIT_REVIEW.value,
+        payload.notes if payload else None,
+        expected_version=payload.expected_version if payload else None,
     )
 
 
@@ -1272,9 +1208,33 @@ def return_round_for_revision_endpoint(
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """Return evaluations for revision (Under Review / Approved -> Draft)."""
     return transition_round_lifecycle(
-        db, workspace_id, round_id, current_staff.id, "RETURN_REVISION", payload.notes if payload else None
+        db,
+        workspace_id,
+        round_id,
+        current_staff.id,
+        RoundAction.RETURN_REVISION.value,
+        payload.notes if payload else None,
+        expected_version=payload.expected_version if payload else None,
+    )
+
+
+@router.post("/workspace/{workspace_id}/rounds/{round_id}/revoke-approval", response_model=RoundLifecycleResponse)
+def revoke_round_approval_endpoint(
+    workspace_id: str,
+    round_id: int,
+    payload: RoundLifecycleActionRequest,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    return transition_round_lifecycle(
+        db,
+        workspace_id,
+        round_id,
+        current_staff.id,
+        RoundAction.REVOKE_APPROVAL.value,
+        payload.notes,
+        expected_version=payload.expected_version,
     )
 
 
@@ -1286,10 +1246,53 @@ def approve_round_results_endpoint(
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """Approve reviewed evaluations (Under Review -> Approved). Does NOT auto-publish."""
     return transition_round_lifecycle(
-        db, workspace_id, round_id, current_staff.id, "APPROVE", payload.notes if payload else None
+        db,
+        workspace_id,
+        round_id,
+        current_staff.id,
+        RoundAction.APPROVE.value,
+        payload.notes if payload else None,
+        expected_version=payload.expected_version if payload else None,
     )
+
+
+@router.get("/workspace/{workspace_id}/rounds/{round_id}/history", response_model=MarkHistoryCursorResponse)
+def get_round_mark_history_endpoint(
+    workspace_id: str,
+    round_id: int,
+    student_id: Optional[int] = Query(default=None),
+    cursor: Optional[str] = Query(default=None),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    return list_round_mark_history(db, workspace_id, round_id, current_staff.id, student_id=student_id, cursor=cursor, limit=limit)
+
+
+@router.get(
+    "/workspace/{workspace_id}/rounds/{round_id}/lifecycle-events",
+    response_model=CursorPaginatedResponse[RoundLifecycleEventResponse],
+)
+def get_round_lifecycle_events_endpoint(
+    workspace_id: str,
+    round_id: int,
+    cursor: Optional[str] = Query(default=None),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    return list_round_lifecycle_events(db, workspace_id, round_id, current_staff.id, cursor=cursor, limit=limit)
+
+
+@router.get("/workspace/{workspace_id}/rounds/{round_id}/snapshot", response_model=PublicationSnapshotResponse)
+def get_round_snapshot_endpoint(
+    workspace_id: str,
+    round_id: int,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    return get_round_publication_snapshot(db, workspace_id, round_id, current_staff.id)
 
 
 # --- STUDENT GROUP-WISE RESULTS & INDIVIDUAL DETAILS ---
@@ -1300,7 +1303,6 @@ def get_my_group_results_endpoint(
     db: Session = Depends(get_db),
     current_student: User = Depends(get_current_student),
 ):
-    """Published Workspace -> Evaluation Round -> Group -> Members -> Marks for student's active group."""
     return get_student_group_results(db, current_student.id, academic_year)
 
 
@@ -1310,5 +1312,4 @@ def get_my_result_detail_endpoint(
     db: Session = Depends(get_db),
     current_student: User = Depends(get_current_student),
 ):
-    """Individual published evaluation detail with component breakdown and correction history."""
     return get_student_result_detail(db, entry_id, current_student.id)

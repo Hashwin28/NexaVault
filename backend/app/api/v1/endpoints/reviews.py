@@ -1,9 +1,11 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
-from sqlalchemy.orm import Session
-from sqlalchemy import asc
+from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy import asc, exists
 from app.api.deps import get_db, get_current_staff
+from app.core.pagination import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, OffsetPaginatedResponse, build_offset_meta
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceStaff
 from app.models.project import Project
@@ -15,7 +17,17 @@ from app.schemas.review import (
     ReviewEvaluationResponse,
 )
 from app.core.permissions import can_review_submission, is_workspace_staff
-from app.services.audit_service import log_audit
+from app.domain.results_state_machine import (
+    MarkAction,
+    MarkSource,
+    ResultsDomainError,
+    RowStatus,
+    require_draft_for_edit,
+    to_exact_decimal,
+    validate_score_bounds,
+)
+from app.services.audit_service import append_mark_history, log_audit
+from app.services.results_service import publish_round_atomic
 from app.core.cache import (
     cache,
     key_review_queue,
@@ -26,40 +38,52 @@ from app.core.cache import (
 
 router = APIRouter(prefix="/reviews", tags=["Reviews"])
 
-@router.get("/queue", response_model=List[QueueItemResponse])
+@router.get("/queue", response_model=OffsetPaginatedResponse[QueueItemResponse])
 def get_review_queue(
-    status_filter: Optional[str] = Query(None, description="Queue filter: 'PENDING', 'EVALUATED', or 'ALL'"),
-    limit: int = Query(50, ge=1, le=100, description="Maximum number of queue items to return"),
+    status_filter: Optional[str] = Query(None, description="Queue filter: 'PENDING', 'IN_REVIEW', 'EVALUATED', 'PUBLISHED', or 'ALL'"),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT, description="Maximum number of queue items to return"),
     offset: int = Query(0, ge=0, description="Queue pagination offset"),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
     """
     Staff review queue across workspaces the staff is authorized to manage.
-    Ordered by: 1. Review Round due_date asc; 2. Submission creation/submission time asc.
-    Applies DB-level limit and offset pagination.
+    Ordered deterministically by Review Round due_date ASC, submitted_at ASC, created_at ASC, id ASC.
+    Uses eager loading and SQL EXISTS filtering (zero N+1, accurate pagination totals).
     """
     c_key = f"{key_review_queue(current_staff.id, limit, offset)}:{status_filter or 'pending'}"
     cached = cache.get(c_key)
-    if cached is not None:
-        return [QueueItemResponse(**x) for x in cached]
+    if isinstance(cached, dict) and "items" in cached:
+        return OffsetPaginatedResponse(
+            items=[QueueItemResponse(**x) for x in cached["items"]],
+            total=cached["total"],
+            limit=cached["limit"],
+            offset=cached["offset"],
+            page=cached["page"],
+            total_pages=cached["total_pages"],
+        )
 
-    staff_entries = db.query(WorkspaceStaff).filter(WorkspaceStaff.user_id == current_staff.id).all()
-    ws_ids = {s.workspace_id for s in staff_entries}
-    owned = db.query(Workspace).filter(Workspace.owner_id == current_staff.id).all()
-    for o in owned:
-        ws_ids.add(o.id)
+    staff_entries = db.query(WorkspaceStaff.workspace_id).filter(WorkspaceStaff.user_id == current_staff.id).all()
+    ws_ids = {s[0] for s in staff_entries}
+    owned = db.query(Workspace.id).filter(Workspace.owner_id == current_staff.id).all()
+    for (oid,) in owned:
+        ws_ids.add(oid)
 
     if not ws_ids:
-        return []
+        return OffsetPaginatedResponse(items=[], **build_offset_meta(0, limit, offset))
 
-    # Apply status filter
     query = (
         db.query(SubmissionVersion)
         .join(Submission, SubmissionVersion.submission_id == Submission.id)
         .join(Project, Submission.project_id == Project.id)
         .join(ReviewRound, Submission.round_id == ReviewRound.id)
         .filter(Project.workspace_id.in_(ws_ids))
+    )
+
+    released_exists = exists().where(
+        Review.submission_version_id == SubmissionVersion.id,
+        ResultEntry.review_id == Review.id,
+        ResultEntry.is_released == True,
     )
 
     if status_filter == "PENDING":
@@ -73,16 +97,37 @@ def get_review_queue(
                 SubmissionVersion.claimed_by_id.isnot(None) & SubmissionVersion.status.in_(["SUBMITTED", "NEW_SUBMISSION"])
             )
         )
-    elif status_filter in ["EVALUATED", "PUBLISHED"]:
-        query = query.filter(SubmissionVersion.status.in_(["APPROVED", "REVISION_REQUESTED"]))
+    elif status_filter == "EVALUATED":
+        query = query.filter(
+            SubmissionVersion.status.in_(["APPROVED", "REVISION_REQUESTED"]),
+            ~released_exists,
+        )
+    elif status_filter == "PUBLISHED":
+        query = query.filter(
+            SubmissionVersion.status.in_(["APPROVED", "REVISION_REQUESTED"]),
+            released_exists,
+        )
     elif status_filter == "ALL":
         pass
-    else:  # Default when None
+    else:
         query = query.filter(SubmissionVersion.status.in_(["SUBMITTED", "IN_REVIEW", "NEW_SUBMISSION"]))
 
+    total = query.count()
     versions = (
-        query
-        .order_by(asc(ReviewRound.due_date), asc(SubmissionVersion.submitted_at), asc(SubmissionVersion.created_at))
+        query.options(
+            joinedload(SubmissionVersion.submitter),
+            joinedload(SubmissionVersion.claimed_by),
+            joinedload(SubmissionVersion.submission).joinedload(Submission.round),
+            joinedload(SubmissionVersion.submission).joinedload(Submission.project).joinedload(Project.workspace),
+            joinedload(SubmissionVersion.submission).joinedload(Submission.project).joinedload(Project.group),
+            joinedload(SubmissionVersion.review).selectinload(Review.result_entries).joinedload(ResultEntry.student),
+        )
+        .order_by(
+            asc(ReviewRound.due_date),
+            asc(SubmissionVersion.submitted_at),
+            asc(SubmissionVersion.created_at),
+            asc(SubmissionVersion.id),
+        )
         .offset(offset)
         .limit(limit)
         .all()
@@ -102,18 +147,13 @@ def get_review_queue(
         rev = ver.review
         results_released = any(re.is_released for re in rev.result_entries) if (rev and rev.result_entries) else False
 
-        if status_filter == "EVALUATED" and results_released:
-            continue
-        if status_filter == "PUBLISHED" and not results_released:
-            continue
-
         scores_data = None
         if rev and rev.result_entries:
             scores_data = [
                 {
                     "student_id": re.student_id,
                     "student_name": re.student.full_name if re.student else None,
-                    "score": float(re.score),
+                    "score": float(re.score) if re.score is not None else None,
                     "feedback": re.feedback,
                     "is_released": re.is_released,
                     "released_at": re.released_at.isoformat() if re.released_at else None,
@@ -158,8 +198,9 @@ def get_review_queue(
             )
         )
 
-    cache.set(c_key, [r.model_dump() for r in result], ttl=30, tags=["review:queue"])
-    return result
+    env = OffsetPaginatedResponse(items=result, **build_offset_meta(total, limit, offset))
+    cache.set(c_key, env.model_dump(), ttl=30, tags=["review:queue"])
+    return env
 
 @router.post("/{version_id}/claim")
 def claim_submission(
@@ -312,7 +353,8 @@ def evaluate_submission(
 
     submission = version.submission
     round_obj = submission.round
-    max_score = float(round_obj.max_score)
+    require_draft_for_edit(round_obj.result_status, operation="evaluate and update marks")
+    max_score = Decimal(str(round_obj.max_score)).quantize(Decimal("0.01"))
     proj = submission.project
 
     review = db.query(Review).filter(Review.submission_version_id == version_id).first()
@@ -363,34 +405,64 @@ def evaluate_submission(
             )
 
         for s_in in scores_input:
-            if s_in.score < 0 or s_in.score > max_score:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Score {s_in.score} for user {s_in.user_id} is out of range (0 <= score <= {max_score})."
-                )
+            score_dec = to_exact_decimal(s_in.score, field_name="score")
+            validate_score_bounds(score_dec, max_score, label=f"Score for user {s_in.user_id}")
 
             # Check if result entry exists
             existing_result = (
                 db.query(ResultEntry)
-                .filter(ResultEntry.review_id == review.id, ResultEntry.student_id == s_in.user_id)
+                .filter(ResultEntry.round_id == round_obj.id, ResultEntry.student_id == s_in.user_id)
                 .first()
             )
             if existing_result:
-                existing_result.score = s_in.score
+                old_sc = Decimal(str(existing_result.score)).quantize(Decimal("0.01")) if existing_result.score is not None else None
+                old_st = existing_result.row_status
+                existing_result.review_id = review.id
+                existing_result.workspace_id = proj.workspace_id
+                existing_result.score = score_dec
+                existing_result.row_status = RowStatus.ENTERED.value
                 existing_result.feedback = s_in.feedback or payload.feedback
+                existing_result.version = int(existing_result.version or 1) + 1
+                existing_result.updated_at = datetime.now(timezone.utc)
+                target_entry = existing_result
+                h_action = MarkAction.UPDATE.value if old_sc is not None else MarkAction.SET.value
             else:
+                old_sc = None
+                old_st = RowStatus.NOT_STARTED.value
                 res_entry = ResultEntry(
+                    workspace_id=proj.workspace_id,
                     review_id=review.id,
                     student_id=s_in.user_id,
                     round_id=round_obj.id,
-                    score=s_in.score,
+                    score=score_dec,
+                    row_status=RowStatus.ENTERED.value,
                     feedback=s_in.feedback or payload.feedback,
                     is_released=False,
+                    version=1,
                 )
                 db.add(res_entry)
+                db.flush()
+                target_entry = res_entry
+                h_action = MarkAction.SET.value
 
-            created_scores.append({"student_id": s_in.user_id, "score": s_in.score, "feedback": s_in.feedback or payload.feedback})
+            append_mark_history(
+                db,
+                workspace_id=proj.workspace_id,
+                round_id=round_obj.id,
+                result_entry_id=target_entry.id,
+                student_id=s_in.user_id,
+                actor_id=current_staff.id,
+                source=MarkSource.REVIEW_EVAL.value,
+                action=h_action,
+                old_value=old_sc,
+                new_value=score_dec,
+                old_row_status=old_st,
+                new_row_status=RowStatus.ENTERED.value,
+            )
+            created_scores.append({"student_id": s_in.user_id, "score": float(score_dec), "feedback": s_in.feedback or payload.feedback})
 
+        round_obj.last_edited_by_id = current_staff.id
+        round_obj.version = int(round_obj.version or 1) + 1
         version.status = "APPROVED"
 
         log_audit(
@@ -442,11 +514,13 @@ def evaluate_submission(
 @router.post("/{version_id}/release-results", status_code=status.HTTP_200_OK)
 def release_results(
     version_id: int,
+    confirm: bool = Query(default=False, description="Explicit confirmation required to publish round results."),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
     """
-    Staff explicitly releases results for a evaluated submission version.
+    Legacy release endpoint routed strictly through the Stage 4 round publication state machine.
+    Cannot bypass APPROVED status or confirmation checks.
     """
     if not can_review_submission(db, current_staff.id, version_id):
         raise HTTPException(
@@ -465,34 +539,20 @@ def release_results(
             detail="Submission version has not been evaluated yet."
         )
 
-    entries = db.query(ResultEntry).filter(ResultEntry.review_id == review.id).all()
-    if not entries:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No result entries found to release for this submission version."
-        )
-
-    now = datetime.now(timezone.utc)
-    for entry in entries:
-        entry.is_released = True
-        entry.released_at = now
-
     proj = version.submission.project
-
-    log_audit(
-        db=db,
-        actor_id=current_staff.id,
-        action_type="results_released",
-        entity_type="review",
-        entity_id=review.id,
-        workspace_id=proj.workspace_id,
-        new_value={"released_count": len(entries)},
+    round_obj = version.submission.round
+    res = publish_round_atomic(
+        db,
+        proj.workspace_id,
+        round_obj.id,
+        current_staff.id,
+        confirm=confirm,
     )
-
-    db.commit()
     cache.invalidate_prefix("review:queue")
     invalidate_project(proj.id, proj.workspace_id)
-    invalidate_results()
-    cache.invalidate_prefix("project:progress:")
-    invalidate_workspace(proj.workspace_id)
-    return {"message": f"Results for submission version {version_id} released successfully.", "released_count": len(entries)}
+    return {
+        "message": res.message,
+        "released_count": res.published_count,
+        "already_published": res.already_published,
+        "snapshot_id": res.snapshot_id,
+    }

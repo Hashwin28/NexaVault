@@ -239,9 +239,18 @@ def test_multi_workspace_results_and_feedback(multi_workspace_env, db_session: S
     assert ws1_draft["total_earned"] == 0.0
     assert ws1_draft["results"] == []
 
-    # 5. Staff publishes results for WS1 Round 1
+    # 5. Staff submits -> approves -> publishes results for WS1 Round 1
+    assert client.post(
+        f"/api/v1/results/workspace/{env['ws1'].id}/rounds/{env['round_ws1_r1'].id}/submit-review",
+        headers=staff_headers,
+    ).status_code == 200
+    assert client.post(
+        f"/api/v1/results/workspace/{env['ws1'].id}/rounds/{env['round_ws1_r1'].id}/approve",
+        headers=staff_headers,
+    ).status_code == 200
     pub_resp = client.post(
         f"/api/v1/results/workspace/{env['ws1'].id}/rounds/{env['round_ws1_r1'].id}/publish",
+        json={"confirm": True},
         headers=staff_headers,
     )
     assert pub_resp.status_code == 200
@@ -314,7 +323,7 @@ def test_multi_workspace_results_and_feedback(multi_workspace_env, db_session: S
     # Alice queries submissions for WS2 project and sees faculty feedback and revision notice
     subs_list_resp = client.get(f"/api/v1/projects/{env['proj2'].id}/submissions", headers=student_a_headers)
     assert subs_list_resp.status_code == 200
-    sub_items = subs_list_resp.json()
+    sub_items = subs_list_resp.json()["items"]
     assert len(sub_items) == 1
     latest_v = sub_items[0]["latest_version"]
     assert latest_v["status"] == "REVISION_REQUESTED"

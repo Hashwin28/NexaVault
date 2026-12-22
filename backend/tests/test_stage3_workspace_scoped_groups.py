@@ -162,7 +162,7 @@ def test_same_student_different_groups_across_workspaces(isolated_env):
     # S1 sees both active groups across workspaces
     r_my_ws_groups = client.get("/api/v1/groups/my-workspaces", headers=_hdr(s1))
     assert r_my_ws_groups.status_code == 200
-    assert {g["id"] for g in r_my_ws_groups.json()} == {g1_id, g2_id}
+    assert {g["id"] for g in r_my_ws_groups.json()["items"]} == {g1_id, g2_id}
 
     # S1 switches workspace filter on /groups/me
     assert client.get(f"/api/v1/groups/me?workspace_id={ws1.id}", headers=_hdr(s1)).json()["id"] == g1_id
@@ -194,7 +194,7 @@ def test_same_student_different_groups_across_workspaces(isolated_env):
     # /workspaces/ reflects per-workspace group metadata accurately for S1
     ws_list = client.get("/api/v1/workspaces/", headers=_hdr(s1))
     assert ws_list.status_code == 200
-    by_id = {w["id"]: w for w in ws_list.json()}
+    by_id = {w["id"]: w for w in ws_list.json()["items"]}
     assert by_id[ws1.id]["group_id"] == g1_id
     assert by_id[ws1.id]["group_name"] == "Team Alpha"
     assert by_id[ws2.id]["group_id"] == g2_id
@@ -464,10 +464,10 @@ def test_student_group_results_across_multiple_workspaces(isolated_env):
     db.add_all([rev1, rev2])
     db.flush()
 
-    re_ws1_s1 = ResultEntry(review_id=rev1.id, round_id=rnd1.id, student_id=s1.id, score=45.0, is_released=True, released_at=now)
-    re_ws1_s2 = ResultEntry(review_id=rev1.id, round_id=rnd1.id, student_id=s2.id, score=43.0, is_released=True, released_at=now)
-    re_ws2_s1 = ResultEntry(review_id=rev2.id, round_id=rnd2.id, student_id=s1.id, score=48.0, is_released=True, released_at=now)
-    re_ws2_s3 = ResultEntry(review_id=rev2.id, round_id=rnd2.id, student_id=s3.id, score=44.0, is_released=True, released_at=now)
+    re_ws1_s1 = ResultEntry(workspace_id=ws1.id, review_id=rev1.id, round_id=rnd1.id, student_id=s1.id, score=45.0, row_status="entered", is_released=True, released_at=now)
+    re_ws1_s2 = ResultEntry(workspace_id=ws1.id, review_id=rev1.id, round_id=rnd1.id, student_id=s2.id, score=43.0, row_status="entered", is_released=True, released_at=now)
+    re_ws2_s1 = ResultEntry(workspace_id=ws2.id, review_id=rev2.id, round_id=rnd2.id, student_id=s1.id, score=48.0, row_status="entered", is_released=True, released_at=now)
+    re_ws2_s3 = ResultEntry(workspace_id=ws2.id, review_id=rev2.id, round_id=rnd2.id, student_id=s3.id, score=44.0, row_status="entered", is_released=True, released_at=now)
     db.add_all([re_ws1_s1, re_ws1_s2, re_ws2_s1, re_ws2_s3])
     db.commit()
 

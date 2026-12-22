@@ -1,5 +1,5 @@
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Index, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, Column, Integer, String, Boolean, DateTime, ForeignKey, Index, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from app.db.base import Base
 
@@ -14,6 +14,7 @@ class Workspace(Base):
     owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     is_open = Column(Boolean, default=True, nullable=False)
     is_archived = Column(Boolean, default=False, nullable=False)
+    require_separate_approver = Column(Boolean, default=False, server_default="false", nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     # Relationships
@@ -50,6 +51,9 @@ class WorkspaceMembership(Base):
     __table_args__ = (
         UniqueConstraint("workspace_id", "user_id", name="uq_workspace_membership_user"),
         Index("ix_workspace_memberships_user_status", "user_id", "status"),
+        Index("ix_workspace_memberships_ws_status_user", "workspace_id", "status", "user_id"),
+        CheckConstraint("role IN ('STUDENT', 'STAFF', 'WORKSPACE_AUTHORITY')", name="chk_wm_role_valid"),
+        CheckConstraint("status IN ('INVITED', 'ACTIVE', 'SUSPENDED', 'REMOVED', 'LEFT')", name="chk_wm_status_valid"),
     )
 
     def __repr__(self):
@@ -124,3 +128,14 @@ class WorkspaceNotice(Base):
 
     workspace = relationship("Workspace", back_populates="notices")
     author = relationship("User")
+
+    __table_args__ = (
+        Index(
+            "ix_workspace_notices_ws_active_feed",
+            "workspace_id",
+            "is_archived",
+            is_pinned.desc(),
+            created_at.desc(),
+            id.desc(),
+        ),
+    )

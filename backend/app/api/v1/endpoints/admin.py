@@ -5,9 +5,15 @@ from typing import List, Optional, Any, Dict
 from fastapi import APIRouter, Depends, HTTPException, Request, status, Query, Header
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import func, or_
+from sqlalchemy import and_, case, func, or_
 
 from app.api.deps import get_db, get_current_admin, get_optional_current_user
+from app.core.pagination import (
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    decode_cursor,
+    encode_cursor,
+)
 from app.core.config import settings
 from app.core.rate_limit import get_real_client_ip, limiter
 from app.models.user import RefreshToken, User
@@ -384,7 +390,7 @@ def list_admin_workspaces(
     search: Optional[str] = Query(None),
     is_archived: Optional[bool] = Query(None),
     department: Optional[str] = Query(None),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
@@ -767,7 +773,7 @@ def list_admin_projects(
     workspace_id: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     has_github: Optional[bool] = Query(None),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
@@ -968,7 +974,7 @@ def get_admin_project(
 @router.get("/staff")
 def list_admin_staff(
     search: Optional[str] = Query(None),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
@@ -1115,7 +1121,7 @@ def get_admin_staff_detail(
 def list_admin_students(
     search: Optional[str] = Query(None),
     workspace_id: Optional[str] = Query(None),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
@@ -1402,8 +1408,9 @@ def get_admin_audit(
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     search: Optional[str] = Query(None),
-    limit: int = Query(25, ge=1, le=100),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(0, ge=0),
+    cursor: Optional[str] = Query(None, description="Optional keyset pagination cursor"),
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
 ):
@@ -1448,27 +1455,44 @@ def get_admin_audit(
     query = _apply_audit_time_range(query, time_range, start_date, end_date)
 
     if search and search.strip():
-        pattern = f"%{search.strip()}%"
+        escaped = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
         query = query.outerjoin(User, AuditLog.actor_id == User.id)
         query = query.filter(
             or_(
-                AuditLog.action_name.ilike(pattern),
-                AuditLog.action_type.ilike(pattern),
-                AuditLog.description.ilike(pattern),
-                AuditLog.resource_name.ilike(pattern),
-                AuditLog.workspace_id.ilike(pattern),
-                User.full_name.ilike(pattern),
-                User.email.ilike(pattern),
+                AuditLog.action_name.ilike(pattern, escape="\\"),
+                AuditLog.action_type.ilike(pattern, escape="\\"),
+                AuditLog.description.ilike(pattern, escape="\\"),
+                AuditLog.resource_name.ilike(pattern, escape="\\"),
+                AuditLog.workspace_id.ilike(pattern, escape="\\"),
+                User.full_name.ilike(pattern, escape="\\"),
+                User.email.ilike(pattern, escape="\\"),
             )
         )
 
     total = query.count()
-    logs = (
-        query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
+    if cursor is not None:
+        try:
+            c_ts, c_id = decode_cursor(cursor)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        if c_ts is not None:
+            query = query.filter(
+                or_(AuditLog.created_at < c_ts, and_(AuditLog.created_at == c_ts, AuditLog.id < c_id))
+            )
+        else:
+            query = query.filter(AuditLog.id < c_id)
+        rows = query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit + 1).all()
+    else:
+        rows = (
+            query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .offset(offset)
+            .limit(limit + 1)
+            .all()
+        )
+    has_more = len(rows) > limit
+    logs = rows[:limit]
+    next_cursor = encode_cursor(logs[-1].created_at, logs[-1].id) if (has_more and logs) else None
 
     items = [_format_audit_event(log) for log in logs]
     current_page = (offset // limit) + 1 if limit > 0 else 1
@@ -1481,6 +1505,8 @@ def get_admin_audit(
         offset=offset,
         page=current_page,
         total_pages=total_pages,
+        next_cursor=next_cursor,
+        has_more=has_more,
     )
 
 
@@ -1517,18 +1543,20 @@ def get_admin_audit_stats(
 
     query = _apply_audit_time_range(query, time_range, None, None)
 
-    total_events = query.count()
-    workspace_changes = query.filter(AuditLog.category == "WORKSPACE").count()
-    access_changes = query.filter(AuditLog.category == "ACCESS").count()
-    security_events = query.filter(AuditLog.category == "SECURITY").count()
-    failure_count = query.filter(AuditLog.status == "FAILURE").count()
+    row = query.with_entities(
+        func.count(AuditLog.id),
+        func.coalesce(func.sum(case((AuditLog.category == "WORKSPACE", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((AuditLog.category == "ACCESS", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((AuditLog.category == "SECURITY", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((AuditLog.status == "FAILURE", 1), else_=0)), 0),
+    ).one()
 
     return AuditStatsResponse(
-        total_events=total_events,
-        workspace_changes=workspace_changes,
-        access_changes=access_changes,
-        security_events=security_events,
-        failure_count=failure_count,
+        total_events=int(row[0] or 0),
+        workspace_changes=int(row[1] or 0),
+        access_changes=int(row[2] or 0),
+        security_events=int(row[3] or 0),
+        failure_count=int(row[4] or 0),
         time_range=time_range,
     )
 

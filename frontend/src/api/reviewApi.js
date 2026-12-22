@@ -1,7 +1,18 @@
-import { apiRequest } from './client';
+import { apiRequest, appendPaginationParams, unwrapItems } from './client';
 
 export const reviewApi = {
-  getQueue: (statusFilter) => apiRequest(statusFilter ? `/reviews/queue?status_filter=${statusFilter}` : '/reviews/queue'),
+  getQueue: (statusFilter, pagination = {}) => {
+    const q = appendPaginationParams(new URLSearchParams(), pagination);
+    if (statusFilter) q.set('status_filter', statusFilter);
+    const qs = q.toString();
+    return apiRequest(`/reviews/queue${qs ? `?${qs}` : ''}`).then(unwrapItems);
+  },
+  getQueuePage: (statusFilter, pagination = {}) => {
+    const q = appendPaginationParams(new URLSearchParams(), pagination);
+    if (statusFilter) q.set('status_filter', statusFilter);
+    const qs = q.toString();
+    return apiRequest(`/reviews/queue${qs ? `?${qs}` : ''}`);
+  },
   claimSubmission: (versionId) => apiRequest(`/reviews/${versionId}/claim`, { method: 'POST' }),
   releaseClaim: (versionId) => apiRequest(`/reviews/${versionId}/release-claim`, { method: 'POST' }),
   evaluateSubmission: (versionId, data) => 

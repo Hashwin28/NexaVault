@@ -6,13 +6,18 @@ actor attribution, differential JSON payload state changes, and Merkle tree root
 """
 
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, BigInteger, String, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, BigInteger, String, DateTime, ForeignKey, Text, CheckConstraint, Index, event
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.types import JSON
 from sqlalchemy.orm import relationship
 from app.db.base import Base
 
 JSONType = JSON().with_variant(JSONB, "postgresql")
+
+
+def _reject_append_only_mutation(mapper, connection, target):
+    raise RuntimeError(f"Append-only table '{target.__tablename__}' does not allow UPDATE or DELETE.")
+
 
 class AuditLog(Base):
     """
@@ -42,8 +47,21 @@ class AuditLog(Base):
     actor = relationship("User")
     workspace = relationship("Workspace")
 
+    __table_args__ = (
+        CheckConstraint("status IN ('SUCCESS', 'FAILURE')", name="chk_audit_logs_status_valid"),
+        Index("ix_audit_logs_category_created", "category", created_at.desc()),
+        Index("ix_audit_logs_workspace_created", "workspace_id", created_at.desc()),
+        Index("ix_audit_logs_status_created", "status", created_at.desc()),
+        Index("ix_audit_logs_created_id_desc", created_at.desc(), id.desc()),
+        Index("ix_audit_logs_ws_created_id_desc", "workspace_id", created_at.desc(), id.desc()),
+    )
+
     def __repr__(self):
         return f"<AuditLog id={self.id} action={self.action_type} entity={self.entity_type}:{self.entity_id} workspace={self.workspace_id}>"
+
+
+event.listen(AuditLog, "before_update", _reject_append_only_mutation)
+event.listen(AuditLog, "before_delete", _reject_append_only_mutation)
 
 class AuditMerkleRoot(Base):
     __tablename__ = "audit_merkle_roots"

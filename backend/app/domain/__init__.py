@@ -1,0 +1,1 @@
+"""NexaVault Domain Layer (DDD)."""

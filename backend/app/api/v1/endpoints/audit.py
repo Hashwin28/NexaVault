@@ -3,9 +3,16 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, HTTPException, status
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import or_, func
+from sqlalchemy import and_, case, or_, func
 
 from app.api.deps import get_db, get_current_user, get_current_staff
+from app.core.pagination import (
+    CursorPaginatedResponse,
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    decode_cursor,
+    encode_cursor,
+)
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceStaff, WorkspaceGroup
 from app.models.audit import AuditLog
@@ -58,8 +65,9 @@ def get_activity_feed(
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     search: Optional[str] = Query(None, description="Search keyword across actor, action, workspace, or resource"),
-    limit: int = Query(25, ge=1, le=100, description="Events per page (25 or 50)"),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT, description="Events per page (default 25, max 100)"),
     offset: int = Query(0, ge=0),
+    cursor: Optional[str] = Query(None, description="Optional keyset pagination cursor"),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
@@ -128,16 +136,39 @@ def get_activity_feed(
             )
         )
 
-    # 9. Total count for pagination
+    # 9. Total count for offset pagination envelope
     total = query.count()
 
-    # 10. Order by timestamp descending and apply pagination limit/offset
-    logs = (
-        query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
+    # 10. Keyset cursor OR deterministic offset ordering (created_at DESC, id DESC)
+    if cursor is not None:
+        try:
+            c_ts, c_id = decode_cursor(cursor)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        if c_ts is not None:
+            query = query.filter(
+                or_(AuditLog.created_at < c_ts, and_(AuditLog.created_at == c_ts, AuditLog.id < c_id))
+            )
+        else:
+            query = query.filter(AuditLog.id < c_id)
+        rows = (
+            query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .limit(limit + 1)
+            .all()
+        )
+        has_more = len(rows) > limit
+        logs = rows[:limit]
+    else:
+        rows = (
+            query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .offset(offset)
+            .limit(limit + 1)
+            .all()
+        )
+        has_more = len(rows) > limit
+        logs = rows[:limit]
+
+    next_cursor = encode_cursor(logs[-1].created_at, logs[-1].id) if (has_more and logs) else None
 
     # 11. Format responses
     items = []
@@ -185,6 +216,8 @@ def get_activity_feed(
         offset=offset,
         page=current_page,
         total_pages=total_pages,
+        next_cursor=next_cursor,
+        has_more=has_more,
     )
 
 @router.get("/stats", response_model=AuditStatsResponse)
@@ -218,19 +251,21 @@ def get_activity_stats(
 
     query = apply_time_range_filter(query, time_range, None, None)
 
-    # Calculate real aggregations directly in database
-    total_events = query.count()
-    workspace_changes = query.filter(AuditLog.category == "WORKSPACE").count()
-    access_changes = query.filter(AuditLog.category == "ACCESS").count()
-    security_events = query.filter(AuditLog.category == "SECURITY").count()
-    failure_count = query.filter(AuditLog.status == "FAILURE").count()
+    # Single SQL conditional aggregate instead of 5 separate COUNT queries
+    row = query.with_entities(
+        func.count(AuditLog.id),
+        func.coalesce(func.sum(case((AuditLog.category == "WORKSPACE", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((AuditLog.category == "ACCESS", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((AuditLog.category == "SECURITY", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((AuditLog.status == "FAILURE", 1), else_=0)), 0),
+    ).one()
 
     return AuditStatsResponse(
-        total_events=total_events,
-        workspace_changes=workspace_changes,
-        access_changes=access_changes,
-        security_events=security_events,
-        failure_count=failure_count,
+        total_events=int(row[0] or 0),
+        workspace_changes=int(row[1] or 0),
+        access_changes=int(row[2] or 0),
+        security_events=int(row[3] or 0),
+        failure_count=int(row[4] or 0),
         time_range=time_range,
     )
 
@@ -286,23 +321,35 @@ def get_activity_filters(
         actors=actor_options,
     )
 
-@router.get("/logs", response_model=List[AuditLogResponse])
+@router.get("/logs", response_model=CursorPaginatedResponse[AuditLogResponse])
 def get_audit_logs(
     workspace_id: Optional[str] = Query(None, description="Optional filter by workspace ID"),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    cursor: Optional[str] = Query(None, description="Keyset pagination cursor"),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Backward-compatible role-scoped append-only audit trail reader.
+    Role-scoped append-only audit trail reader with keyset pagination.
     - Staff sees events from managed workspaces and global security events.
     - Students see events they authored and events belonging to their enrolled workspace/group.
     """
+    cursor_filter = None
+    if cursor is not None:
+        try:
+            c_ts, c_id = decode_cursor(cursor)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        if c_ts is not None:
+            cursor_filter = or_(AuditLog.created_at < c_ts, and_(AuditLog.created_at == c_ts, AuditLog.id < c_id))
+        else:
+            cursor_filter = AuditLog.id < c_id
+
     if current_user.role.lower() in ("staff", "teacher"):
         managed_ws_ids = get_staff_managed_workspaces(db, current_user.id)
         if not managed_ws_ids:
-            return []
+            return CursorPaginatedResponse(items=[], next_cursor=None, has_more=False, limit=limit)
 
         if workspace_id:
             if workspace_id not in managed_ws_ids:
@@ -317,15 +364,12 @@ def get_audit_logs(
                 AuditLog.workspace_id.is_(None)
             )
 
-        logs = (
-            db.query(AuditLog)
-            .options(joinedload(AuditLog.actor))
-            .filter(target_filter)
-            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-            .offset(offset)
-            .limit(limit)
-            .all()
-        )
+        q = db.query(AuditLog).options(joinedload(AuditLog.actor)).filter(target_filter)
+        if cursor_filter is not None:
+            q = q.filter(cursor_filter)
+            rows = q.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit + 1).all()
+        else:
+            rows = q.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).offset(offset).limit(limit + 1).all()
     else:
         # Student user
         enrolled_ws_ids = get_user_active_workspace_ids(db, current_user.id)
@@ -347,17 +391,18 @@ def get_audit_logs(
             if enrolled_ws_ids:
                 filter_conditions.append(AuditLog.workspace_id.in_(enrolled_ws_ids))
 
-        logs = (
-            db.query(AuditLog)
-            .options(joinedload(AuditLog.actor))
-            .filter(or_(*filter_conditions))
-            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-            .offset(offset)
-            .limit(limit)
-            .all()
-        )
+        q = db.query(AuditLog).options(joinedload(AuditLog.actor)).filter(or_(*filter_conditions))
+        if cursor_filter is not None:
+            q = q.filter(cursor_filter)
+            rows = q.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit + 1).all()
+        else:
+            rows = q.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).offset(offset).limit(limit + 1).all()
 
-    return [
+    has_more = len(rows) > limit
+    logs = rows[:limit]
+    next_cursor = encode_cursor(logs[-1].created_at, logs[-1].id) if (has_more and logs) else None
+
+    items = [
         AuditLogResponse(
             id=l.id,
             actor_id=l.actor_id,
@@ -386,3 +431,4 @@ def get_audit_logs(
         )
         for l in logs
     ]
+    return CursorPaginatedResponse(items=items, next_cursor=next_cursor, has_more=has_more, limit=limit)

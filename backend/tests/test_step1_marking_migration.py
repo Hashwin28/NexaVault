@@ -73,10 +73,14 @@ def test_02_view_released_results_isolation(db_session):
         INSERT INTO reviews (id, submission_version_id, reviewer_id, status, created_at)
         VALUES (888912, 888912, 1, 'APPROVED', NOW());
     """))
-    db_session.execute(text("""
-        INSERT INTO result_entries (id, review_id, student_id, round_id, score, is_released, released_at, created_at)
-        VALUES (888912, 888912, 3, 1, 25.00, FALSE, NULL, NOW());
-    """))
+    # Stage 4 enforces UNIQUE(round_id, student_id): duplicate entry for same student/round is rejected
+    with pytest.raises(Exception) as exc_dup:
+        with db_session.begin_nested():
+            db_session.execute(text("""
+                INSERT INTO result_entries (id, workspace_id, review_id, student_id, round_id, score, row_status, is_released, released_at, created_at)
+                VALUES (888912, 'CS204-DSA', 888912, 3, 1, 19.50, 'entered', FALSE, NULL, NOW());
+            """))
+    assert "uq_result_entry_round_student" in str(exc_dup.value)
 
     # Student view querying view_released_results must still return Version 1 released score (18.00)
     released_after_newer_unreleased = db_session.execute(text("""
@@ -164,12 +168,14 @@ def test_07_no_invented_timestamps_enforcement(db_session):
     with pytest.raises(Exception) as exc_invent:
         with db_session.begin_nested():
             db_session.execute(text("""
-                INSERT INTO result_entries (review_id, student_id, round_id, score, is_released, released_at, created_at)
-                VALUES (1, 2, 1, NULL, TRUE, NOW(), NOW());
+                INSERT INTO result_entries (workspace_id, review_id, student_id, round_id, score, row_status, is_released, released_at, created_at)
+                VALUES ('CS204-DSA', 1, 2, 1, NULL, 'not_started', TRUE, NOW(), NOW());
             """))
     assert "chk_result_entries_released_requires_score" in str(exc_invent.value)
 
 def test_08_downgrade_precondition_check(db_session):
-    """Verifies that downgrade blocks if non-backfilled score is NULL."""
-    non_backfilled_nulls = db_session.execute(text("SELECT COUNT(*) FROM result_entries WHERE score IS NULL AND is_migration_backfilled = FALSE")).scalar()
+    """Verifies that downgrade blocks if non-backfilled, non-absent score is NULL."""
+    non_backfilled_nulls = db_session.execute(
+        text("SELECT COUNT(*) FROM result_entries WHERE score IS NULL AND row_status != 'absent' AND is_migration_backfilled = FALSE")
+    ).scalar()
     assert non_backfilled_nulls == 0

@@ -5,7 +5,7 @@
  * project creation, status updates, collaborative comments, and GitHub repository sync.
  */
 
-import { apiRequest } from './client';
+import { apiRequest, appendPaginationParams, unwrapItems } from './client';
 
 export const projectApi = {
   createProject: (workspaceId, name, description = null, abstract = '') =>
@@ -20,16 +20,19 @@ export const projectApi = {
     }),
   getProject: (id, options = {}) => apiRequest(`/projects/${id}`, options),
   getStaffProjects: (workspaceId = null, options = {}) => {
-    const { researchFlag, ...fetchOptions } = options || {};
-    const params = new URLSearchParams();
+    const { researchFlag, limit, offset, ...fetchOptions } = options || {};
+    const params = appendPaginationParams(new URLSearchParams(), { limit, offset });
     if (workspaceId) params.set('workspace_id', workspaceId);
     if (researchFlag && researchFlag !== 'ALL') params.set('research_flag', researchFlag);
     const qs = params.toString();
-    return apiRequest(`/projects/staff/oversight${qs ? `?${qs}` : ''}`, fetchOptions);
+    return apiRequest(`/projects/staff/oversight${qs ? `?${qs}` : ''}`, fetchOptions).then(unwrapItems);
   },
   getStaffProjectOversight: (projectId, options = {}) =>
     apiRequest(`/projects/${projectId}/oversight`, options),
-  getUpdates: (projectId, options = {}) => apiRequest(`/projects/${projectId}/updates`, options),
+  getUpdates: (projectId, options = {}, pagination = {}) => {
+    const qs = appendPaginationParams(new URLSearchParams(), pagination).toString();
+    return apiRequest(`/projects/${projectId}/updates${qs ? `?${qs}` : ''}`, options).then(unwrapItems);
+  },
   getThread: (projectId, { limit = 20, offset = 0 } = {}, options = {}) =>
     apiRequest(`/projects/${projectId}/thread?limit=${limit}&offset=${offset}`, options),
   updateMilestoneStatus: (projectId, milestoneStatus, note = null) =>

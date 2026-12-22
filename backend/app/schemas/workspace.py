@@ -28,10 +28,15 @@ class WorkspaceResponse(BaseModel):
     owner_name: Optional[str] = None
     is_open: bool
     is_archived: bool
+    require_separate_approver: bool = False
     created_at: datetime
     role: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class WorkspaceSettingsUpdate(BaseModel):
+    require_separate_approver: bool
 
 class WorkspaceStaffRequestResponse(BaseModel):
     id: int

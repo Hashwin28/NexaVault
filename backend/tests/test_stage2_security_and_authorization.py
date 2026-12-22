@@ -317,10 +317,12 @@ def test_workspace_and_project_isolation_and_platform_admin(client, db):
     db.flush()
 
     res_draft = ResultEntry(
+        workspace_id=ws_cs.id,
         review_id=rev.id,
         student_id=student_1.id,
         round_id=rr.id,
         score=45.0,
+        row_status="entered",
         is_released=False,
     )
     db.add(res_draft)

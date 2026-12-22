@@ -6,6 +6,7 @@ and full authorization matrix.
 """
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.deps import get_db
-from app.api.v1.endpoints.results import _compute_weighted_contribution
+from app.domain.results_state_machine import compute_weighted_contribution_decimal
 from app.core.cache import cache
 from app.core.security import create_access_token, hash_password
 from app.db.base import Base
@@ -123,9 +124,9 @@ def seed_results_env():
 
 
 def test_weighted_contribution_zero_max_guard():
-    assert _compute_weighted_contribution(10.0, 0.0, 50.0) == 0.0
-    assert _compute_weighted_contribution(None, 100.0, 50.0) == 0.0
-    assert _compute_weighted_contribution(40.0, 50.0, 40.0) == 32.0
+    assert compute_weighted_contribution_decimal(Decimal("10.0"), Decimal("0.0"), Decimal("50.0")) == Decimal("0.00")
+    assert compute_weighted_contribution_decimal(None, Decimal("100.0"), Decimal("50.0")) == Decimal("0.00")
+    assert compute_weighted_contribution_decimal(Decimal("40.0"), Decimal("50.0"), Decimal("40.0")) == Decimal("32.00")
 
 
 def test_weighted_scoring_partial_publication_privacy_and_history(seed_results_env):
@@ -170,8 +171,10 @@ def test_weighted_scoring_partial_publication_privacy_and_history(seed_results_e
         },
     ).status_code == 200
 
-    # Publish ONLY Round 1
-    pub1 = client.post(f"/api/v1/results/workspace/{ws_id}/rounds/{r1_id}/publish", headers=staff_hdr)
+    # Publish ONLY Round 1 (Submit -> Approve -> Publish with confirm=true)
+    assert client.post(f"/api/v1/results/workspace/{ws_id}/rounds/{r1_id}/submit-review", headers=staff_hdr).status_code == 200
+    assert client.post(f"/api/v1/results/workspace/{ws_id}/rounds/{r1_id}/approve", headers=staff_hdr).status_code == 200
+    pub1 = client.post(f"/api/v1/results/workspace/{ws_id}/rounds/{r1_id}/publish", json={"confirm": True}, headers=staff_hdr)
     assert pub1.status_code == 200
 
     # RAW API LEAK CHECK: Student sees R1 weighted score ONLY; R2 is strictly neutral
@@ -210,7 +213,9 @@ def test_weighted_scoring_partial_publication_privacy_and_history(seed_results_e
     assert stu_a_row["weighted_total"] == pytest.approx(78.66, abs=0.01)
 
     # Publish R2 & correct R1 score -> verify history & final weighted total
-    assert client.post(f"/api/v1/results/workspace/{ws_id}/rounds/{r2_id}/publish", headers=staff_hdr).status_code == 200
+    assert client.post(f"/api/v1/results/workspace/{ws_id}/rounds/{r2_id}/submit-review", headers=staff_hdr).status_code == 200
+    assert client.post(f"/api/v1/results/workspace/{ws_id}/rounds/{r2_id}/approve", headers=staff_hdr).status_code == 200
+    assert client.post(f"/api/v1/results/workspace/{ws_id}/rounds/{r2_id}/publish", json={"confirm": True}, headers=staff_hdr).status_code == 200
     r1_entry_id = stu_a_row["rounds"][str(r1_id)]["result_entry_id"]
     corr = client.patch(
         f"/api/v1/results/{r1_entry_id}/correct",

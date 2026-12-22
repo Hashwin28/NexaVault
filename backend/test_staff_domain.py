@@ -100,7 +100,7 @@ def test_staff_domain_comprehensive(db_session: Session):
     # Owner lists requests
     resp = client.get(f"/api/v1/workspaces/{ws_id}/staff-requests", headers=headers_owner)
     assert resp.status_code == 200
-    requests_list = resp.json()
+    requests_list = resp.json()["items"]
     assert any(r["id"] == req_id for r in requests_list)
 
     # Owner approves request
@@ -203,13 +203,13 @@ def test_staff_domain_comprehensive(db_session: Session):
     # 12. Review Queue: Authorized Staff receives version
     resp = client.get("/api/v1/reviews/queue", headers=headers_costaff)
     assert resp.status_code == 200
-    queue = resp.json()
+    queue = resp.json()["items"]
     assert any(q["version_id"] == version_id for q in queue)
 
     # Unauthorized staff receives empty queue for this workspace
     resp = client.get("/api/v1/reviews/queue", headers=headers_other_staff)
     assert resp.status_code == 200
-    queue_other = resp.json()
+    queue_other = resp.json()["items"]
     assert not any(q["version_id"] == version_id for q in queue_other)
 
     # 13. Atomic Claiming & Claim Release
@@ -279,8 +279,10 @@ def test_staff_domain_comprehensive(db_session: Session):
     assert resp.status_code == 200
     assert len(resp.json()["results"]) == 0, "Unreleased results must be invisible to students"
 
-    # Staff releases results
-    resp = client.post(f"/api/v1/reviews/{v2_id}/release-results", headers=headers_owner)
+    # Staff submits -> approves -> releases results (confirm=true)
+    assert client.post(f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/submit-review", headers=headers_owner).status_code == 200
+    assert client.post(f"/api/v1/results/workspace/{ws_id}/rounds/{round1_id}/approve", headers=headers_owner).status_code == 200
+    resp = client.post(f"/api/v1/reviews/{v2_id}/release-results?confirm=true", headers=headers_owner)
     assert resp.status_code == 200
 
     # Student s1 can now see released result
@@ -327,23 +329,23 @@ def test_staff_domain_comprehensive(db_session: Session):
     assert resp.status_code == 200
     assert len(resp.json()["projects"]) == 0
 
-    # 21. Audit Trail Verification
-    resp = client.get(f"/api/v1/audit/logs?workspace_id={ws_id}", headers=headers_owner)
+    # 21. Audit Trail Verification (explicit limit=100 within MAX_PAGE_LIMIT=100 to read full test trace)
+    resp = client.get(f"/api/v1/audit/logs?workspace_id={ws_id}&limit=100", headers=headers_owner)
     assert resp.status_code == 200
-    logs = resp.json()
+    logs = resp.json()["items"]
     assert len(logs) > 0
     actions = [l["action_type"] for l in logs]
     assert "workspace_created" in actions
     assert "round_created" in actions
     assert "score_entered" in actions
     assert "score_corrected" in actions
-    assert "results_released" in actions
+    assert "results_published" in actions
 
     # 22. Scalability Fixes Verification
     # A. Review Queue Pagination (limit & offset)
     resp = client.get("/api/v1/reviews/queue?limit=1&offset=0", headers=headers_owner)
     assert resp.status_code == 200
-    queue_paged = resp.json()
+    queue_paged = resp.json()["items"]
     assert len(queue_paged) <= 1
 
     # B. Search Result Limiting (max 50 per category)
@@ -373,7 +375,7 @@ def test_audit_scalability_fixes(db_session: Session):
 
     resp = client.get("/api/v1/reviews/queue?limit=10&offset=0", headers=headers_staff)
     assert resp.status_code == 200
-    assert isinstance(resp.json(), list)
+    assert isinstance(resp.json()["items"], list)
 
     # 2. Smart Search Limiting
     resp = client.get("/api/v1/search?q=test", headers=headers_staff)

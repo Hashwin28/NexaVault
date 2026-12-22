@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime, ForeignKey, Text, UniqueConstraint
+from sqlalchemy import Column, Integer, BigInteger, String, Boolean, DateTime, ForeignKey, Index, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from app.db.base import Base
 
@@ -56,6 +56,7 @@ class GithubCommit(Base):
 
     __table_args__ = (
         UniqueConstraint("github_link_id", "commit_sha", name="uq_github_link_commit_sha"),
+        Index("ix_github_commits_link_committed_desc", "github_link_id", committed_at.desc()),
     )
 
 

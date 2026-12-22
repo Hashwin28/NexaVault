@@ -202,3 +202,24 @@ export function getMediaUrl(path) {
   }
   return url;
 }
+
+/**
+ * Unwraps a paginated API envelope ({ items, ... }) into an array,
+ * falling back cleanly if the payload is already an array.
+ */
+export function unwrapItems(res) {
+  if (Array.isArray(res)) return res;
+  if (res && Array.isArray(res.items)) return res.items;
+  return [];
+}
+
+/**
+ * Appends optional pagination params (limit, offset, cursor) to a URLSearchParams instance.
+ */
+export function appendPaginationParams(params, pagination = {}) {
+  if (!pagination || typeof pagination !== 'object') return params;
+  if (pagination.limit !== undefined && pagination.limit !== null) params.set('limit', String(pagination.limit));
+  if (pagination.offset !== undefined && pagination.offset !== null) params.set('offset', String(pagination.offset));
+  if (pagination.cursor) params.set('cursor', String(pagination.cursor));
+  return params;
+}

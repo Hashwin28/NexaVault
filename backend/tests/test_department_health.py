@@ -144,7 +144,7 @@ def seed_health_env():
     rev_a2 = Review(submission_version_id=v_a2.id, reviewer_id=staff_cs.id, status="COMPLETED", feedback="PRIVATE_SCORE_NOTE")
     db.add(rev_a2)
     db.flush()
-    db.add(ResultEntry(review_id=rev_a2.id, student_id=stu_cs.id, round_id=r2.id, score=88.50, feedback="PRIVATE_SCORE_NOTE", is_released=True, released_at=now))
+    db.add(ResultEntry(workspace_id=ws_cs_1.id, review_id=rev_a2.id, student_id=stu_cs.id, round_id=r2.id, score=88.50, row_status="entered", feedback="PRIVATE_SCORE_NOTE", is_released=True, released_at=now))
     db.commit()
 
     return {

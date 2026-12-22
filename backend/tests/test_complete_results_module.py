@@ -297,9 +297,10 @@ def test_complete_results_lifecycle_ordering_and_privacy(results_env):
     )
     assert unauth_pub.status_code == 404
 
-    # 9. Explicit Publish
+    # 9. Explicit Publish (requires confirm=true)
     pub_resp = client.post(
         f"/api/v1/results/workspace/{ws_id}/rounds/{round_id}/publish",
+        json={"confirm": True},
         headers=env["staff_headers"],
     )
     assert pub_resp.status_code == 200

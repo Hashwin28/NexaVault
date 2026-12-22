@@ -139,7 +139,7 @@ def test_group_specific_announcement_and_student_reply(isolated_client):
     # Member of Group 1 sees it and replies to faculty
     res_list = client.get(f"/api/v1/groups/{env['g1_id']}/announcements", headers=m_headers)
     assert res_list.status_code == 200
-    assert len(res_list.json()) == 1
+    assert len(res_list.json()["items"]) == 1
 
     res_reply = client.post(
         f"/api/v1/groups/{env['g1_id']}/announcements",
@@ -152,7 +152,7 @@ def test_group_specific_announcement_and_student_reply(isolated_client):
     # Group 2 should have 0 announcements (not broadcast to all groups)
     res_g2 = client.get(f"/api/v1/groups/{env['g2_id']}/announcements", headers=f_headers)
     assert res_g2.status_code == 200
-    assert res_g2.json() == []
+    assert res_g2.json()["items"] == []
 
 
 def test_group_announcement_access_controls(isolated_client):

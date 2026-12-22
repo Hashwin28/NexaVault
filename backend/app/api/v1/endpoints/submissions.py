@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from app.api.deps import get_db, get_current_user, get_current_student
 from app.models.user import User
@@ -25,6 +27,7 @@ from app.core.permissions import (
 )
 from app.services.audit_service import log_audit
 from app.core.config import settings
+from app.core.pagination import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, OffsetPaginatedResponse, build_offset_meta
 from app.core.cache import (
     cache,
     key_project_submissions,
@@ -69,14 +72,16 @@ def build_submission_response(s: Submission) -> SubmissionResponse:
         latest_version=latest
     )
 
-@router.get("/projects/{project_id}/submissions", response_model=List[SubmissionResponse])
+@router.get("/projects/{project_id}/submissions", response_model=OffsetPaginatedResponse[SubmissionResponse])
 def list_project_submissions(
     project_id: int,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     """
-    List all submissions and version histories for a project.
+    List submissions and version histories for a project (offset paginated).
     Accessible to current group members and workspace staff.
     """
     project = db.query(Project).filter(Project.id == project_id).first()
@@ -86,22 +91,26 @@ def list_project_submissions(
             detail="Project not found or access denied."
         )
 
-    submissions_cache_key = key_project_submissions(project_id)
+    submissions_cache_key = f"{key_project_submissions(project_id)}:l={limit}:o={offset}"
     cached = cache.get(submissions_cache_key)
-    if cached is not None:
+    if isinstance(cached, dict) and "items" in cached:
         return cached
 
+    base_q = db.query(Submission).filter(Submission.project_id == project.id)
+    total = base_q.count()
     submissions = (
-        db.query(Submission)
-        .options(
+        base_q.options(
             joinedload(Submission.round),
             selectinload(Submission.versions).joinedload(SubmissionVersion.submitter),
             selectinload(Submission.versions).joinedload(SubmissionVersion.review).joinedload(Review.reviewer),
         )
-        .filter(Submission.project_id == project.id)
+        .order_by(Submission.round_id.asc(), Submission.id.asc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
-    result = [build_submission_response(s).model_dump(mode="json") for s in submissions]
+    items = [build_submission_response(s).model_dump(mode="json") for s in submissions]
+    result = {"items": items, **build_offset_meta(total, limit, offset)}
     cache.set(
         submissions_cache_key,
         result,
@@ -127,7 +136,10 @@ def submit_round_deliverable(
     - If submitted: freezes immutable roster snapshot of current group members.
     - Detects late submissions (submitted_at > round.due_date).
     """
-    project = db.query(Project).filter(Project.id == project_id).first()
+    project_q = db.query(Project).filter(Project.id == project_id)
+    if db.get_bind() is not None and db.get_bind().dialect.name == "postgresql":
+        project_q = project_q.with_for_update()
+    project = project_q.first()
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
 
@@ -140,20 +152,34 @@ def submit_round_deliverable(
 
     round_obj = db.query(ReviewRound).filter(ReviewRound.id == round_id).first()
 
-    # Find or create root Submission entity
+    # Find or create root Submission entity safely under project row lock + savepoint
     submission = (
         db.query(Submission)
         .filter(Submission.project_id == project.id, Submission.round_id == round_id)
         .first()
     )
     if not submission:
-        submission = Submission(project_id=project.id, round_id=round_id)
-        db.add(submission)
-        db.flush()
+        try:
+            with db.begin_nested():
+                submission = Submission(project_id=project.id, round_id=round_id)
+                db.add(submission)
+                db.flush()
+        except IntegrityError:
+            submission = (
+                db.query(Submission)
+                .filter(Submission.project_id == project.id, Submission.round_id == round_id)
+                .first()
+            )
+            if not submission:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Concurrent submission conflict.")
 
-    # Determine version number & resubmission requirements
-    current_versions = db.query(SubmissionVersion).filter(SubmissionVersion.submission_id == submission.id).count()
-    version_num = current_versions + 1
+    # Determine next version number strictly using MAX under lock
+    max_v = (
+        db.query(func.coalesce(func.max(SubmissionVersion.version_number), 0))
+        .filter(SubmissionVersion.submission_id == submission.id)
+        .scalar()
+    )
+    version_num = int(max_v or 0) + 1
 
     has_prior_submitted = (
         db.query(SubmissionVersion)
@@ -296,6 +322,18 @@ def update_draft_submission(
         latest_version.changelog = draft_in.changelog.strip()
     if draft_in.readiness_checklist is not None:
         latest_version.readiness_checklist = draft_in.readiness_checklist.model_dump()
+
+    client_ip = request.client.host if request.client else None
+    log_audit(
+        db=db,
+        actor_id=current_student.id,
+        action_type="SUBMISSION_DRAFT_UPDATED",
+        entity_type="SUBMISSION_VERSION",
+        entity_id=latest_version.id,
+        workspace_id=submission.project.workspace_id,
+        new_value={"submission_id": submission.id, "version": latest_version.version_number},
+        ip_address=client_ip,
+    )
 
     db.commit()
     invalidate_project(submission.project_id, submission.project.workspace_id)

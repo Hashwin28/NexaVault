@@ -192,18 +192,22 @@ def setup_staff_env(db_session: Session):
     db_session.flush()
 
     entry_a1 = ResultEntry(
+        workspace_id=ws1_id,
         review_id=rev_a.id,
         round_id=round1.id,
         student_id=student_a1.id,
         score=48.0,
+        row_status="entered",
         feedback="Great leadership and architecture docs.",
         is_released=False,
     )
     entry_a2 = ResultEntry(
+        workspace_id=ws1_id,
         review_id=rev_a.id,
         round_id=round1.id,
         student_id=student_a2.id,
         score=46.5,
+        row_status="entered",
         feedback="Solid docker setup.",
         is_released=False,
     )
@@ -258,7 +262,7 @@ def test_staff_groups_oversight_listing(setup_staff_env):
 
     resp = client.get("/api/v1/groups/staff/oversight", headers=staff_headers)
     assert resp.status_code == 200, resp.text
-    data = resp.json()
+    data = resp.json()["items"]
     assert isinstance(data, list)
     assert len(data) >= 2
 
@@ -291,7 +295,7 @@ def test_staff_groups_filter_by_workspace(setup_staff_env):
 
     resp = client.get(f"/api/v1/groups/staff/oversight?workspace_id={env['ws1'].id}", headers=staff_headers)
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["items"]
     assert all(g["workspace_id"] == env["ws1"].id for g in data)
 
 
@@ -339,7 +343,7 @@ def test_staff_projects_oversight_listing(setup_staff_env):
 
     resp = client.get("/api/v1/projects/staff/oversight", headers=staff_headers)
     assert resp.status_code == 200, resp.text
-    data = resp.json()
+    data = resp.json()["items"]
     assert isinstance(data, list)
 
     proj_item = next((p for p in data if p["project_id"] == env["project_a"].id), None)
@@ -404,9 +408,30 @@ def test_publish_workflow_and_student_visibility(setup_staff_env):
     assert st_res_before.status_code == 200
     assert len(st_res_before.json()["results"]) == 0
 
-    # 2. Staff publishes results for round1
+    # 2. Mark unstarted Group B students absent (Stage 4 completeness gate), then submit -> approve -> publish
+    mark_absent_resp = client.put(
+        f"/api/v1/results/workspace/{env['ws1'].id}/rounds/{env['round1'].id}/marks",
+        json={
+            "entries": [
+                {"student_id": env["student_b1"].id, "is_absent": True, "absent_reason": "No project registered"},
+                {"student_id": env["student_b2"].id, "is_absent": True, "absent_reason": "No project registered"},
+            ]
+        },
+        headers=staff_headers,
+    )
+    assert mark_absent_resp.status_code == 200
+
+    assert client.post(
+        f"/api/v1/results/workspace/{env['ws1'].id}/rounds/{env['round1'].id}/submit-review",
+        headers=staff_headers,
+    ).status_code == 200
+    assert client.post(
+        f"/api/v1/results/workspace/{env['ws1'].id}/rounds/{env['round1'].id}/approve",
+        headers=staff_headers,
+    ).status_code == 200
     pub_resp = client.post(
         f"/api/v1/results/workspace/{env['ws1'].id}/rounds/{env['round1'].id}/publish",
+        json={"confirm": True},
         headers=staff_headers,
     )
     assert pub_resp.status_code == 200

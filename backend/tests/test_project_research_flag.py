@@ -228,28 +228,28 @@ def test_staff_oversight_filters_by_research_flag(isolated_client):
 
     res_all = client.get("/api/v1/projects/staff/oversight", headers=headers)
     assert res_all.status_code == 200
-    assert len(res_all.json()) == 3
+    assert len(res_all.json()["items"]) == 3
 
     res_conf = client.get(
         "/api/v1/projects/staff/oversight?research_flag=CONFERENCE_PAPER",
         headers=headers,
     )
     assert res_conf.status_code == 200
-    assert [p["project_id"] for p in res_conf.json()] == [env["p1_id"]]
+    assert [p["project_id"] for p in res_conf.json()["items"]] == [env["p1_id"]]
 
     res_any = client.get(
         "/api/v1/projects/staff/oversight?research_flag=ANY_RESEARCH",
         headers=headers,
     )
     assert res_any.status_code == 200
-    assert {p["project_id"] for p in res_any.json()} == {env["p1_id"], env["p2_id"]}
+    assert {p["project_id"] for p in res_any.json()["items"]} == {env["p1_id"], env["p2_id"]}
 
     res_unflagged = client.get(
         "/api/v1/projects/staff/oversight?research_flag=UNFLAGGED",
         headers=headers,
     )
     assert res_unflagged.status_code == 200
-    assert [p["project_id"] for p in res_unflagged.json()] == [env["p3_id"]]
+    assert [p["project_id"] for p in res_unflagged.json()["items"]] == [env["p3_id"]]
 
     res_bad = client.get(
         "/api/v1/projects/staff/oversight?research_flag=INVALID",

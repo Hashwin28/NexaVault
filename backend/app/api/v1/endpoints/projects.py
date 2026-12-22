@@ -3,8 +3,18 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
 import httpx
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
 from app.api.deps import get_db, get_current_user, get_current_student, get_current_staff
+from app.core.pagination import (
+    CursorPaginatedResponse,
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    OffsetPaginatedResponse,
+    build_offset_meta,
+    decode_cursor,
+    encode_cursor,
+)
 from app.models.user import User
 from app.models.project import Project, ProjectUpdate, UpdateComment
 from app.models.group import Group, GroupMembership
@@ -62,7 +72,7 @@ from app.core.cache import (
 
 router = APIRouter()
 
-from app.services.project_service import calculate_project_progress, get_project_progress_details
+from app.services.project_service import calculate_project_progress, calculate_projects_progress_batch, get_project_progress_details
 
 def build_project_response(project: Project, db: Session) -> ProjectResponse:
     """Builds a ProjectResponse with derived group members list and progress percentage."""
@@ -159,20 +169,20 @@ def create_project(
 
     return build_project_response(new_project, db)
 
-@router.get("/staff/oversight", response_model=List[StaffProjectOversightItem])
+@router.get("/staff/oversight", response_model=OffsetPaginatedResponse[StaffProjectOversightItem])
 def list_staff_projects_oversight(
     workspace_id: Optional[str] = Query(None),
     research_flag: Optional[str] = Query(
         None,
         description="Filter by research flag: CONFERENCE_PAPER, JOURNAL_PAPER, PATENT, ANY_RESEARCH, or UNFLAGGED",
     ),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
     """
-    Staff lists all projects across all authorized workspaces (or filtered by workspace_id
-    and/or research_flag) with detailed oversight metrics: group info, members, submissions count,
-    latest submission status, grading status, results publication status, and research classification.
+    Staff lists projects across authorized workspaces (offset paginated, batched progress — zero N+1).
     """
     ws_staff = db.query(WorkspaceStaff.workspace_id).filter(WorkspaceStaff.user_id == current_staff.id).all()
     owned_ws = db.query(Workspace.id).filter(Workspace.owner_id == current_staff.id).all()
@@ -189,11 +199,27 @@ def list_staff_projects_oversight(
         target_ws_ids = accessible_ids
 
     if not target_ws_ids:
-        return []
+        return OffsetPaginatedResponse(items=[], **build_offset_meta(0, limit, offset))
 
-    query = (
-        db.query(Project)
-        .options(
+    base_q = db.query(Project).filter(Project.workspace_id.in_(target_ws_ids))
+
+    if research_flag is not None and research_flag.strip():
+        normalized_flag = research_flag.strip().upper()
+        if normalized_flag in ("ANY_RESEARCH", "RESEARCH"):
+            base_q = base_q.filter(Project.research_flag.isnot(None))
+        elif normalized_flag in ("UNFLAGGED", "NONE"):
+            base_q = base_q.filter(Project.research_flag.is_(None))
+        elif normalized_flag in VALID_RESEARCH_FLAGS:
+            base_q = base_q.filter(Project.research_flag == normalized_flag)
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid research_flag filter. Must be CONFERENCE_PAPER, JOURNAL_PAPER, PATENT, ANY_RESEARCH, or UNFLAGGED.",
+            )
+
+    total = base_q.count()
+    projects = (
+        base_q.options(
             joinedload(Project.workspace),
             joinedload(Project.group)
             .joinedload(Group.memberships)
@@ -203,24 +229,12 @@ def list_staff_projects_oversight(
             joinedload(Project.submissions).joinedload(Submission.round),
             joinedload(Project.submissions).joinedload(Submission.versions).joinedload(SubmissionVersion.review).joinedload(Review.result_entries),
         )
-        .filter(Project.workspace_id.in_(target_ws_ids))
+        .order_by(Project.created_at.desc(), Project.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
     )
-
-    if research_flag is not None and research_flag.strip():
-        normalized_flag = research_flag.strip().upper()
-        if normalized_flag in ("ANY_RESEARCH", "RESEARCH"):
-            query = query.filter(Project.research_flag.isnot(None))
-        elif normalized_flag in ("UNFLAGGED", "NONE"):
-            query = query.filter(Project.research_flag.is_(None))
-        elif normalized_flag in VALID_RESEARCH_FLAGS:
-            query = query.filter(Project.research_flag == normalized_flag)
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Invalid research_flag filter. Must be CONFERENCE_PAPER, JOURNAL_PAPER, PATENT, ANY_RESEARCH, or UNFLAGGED.",
-            )
-
-    projects = query.order_by(Project.created_at.desc()).all()
+    progress_by_proj = calculate_projects_progress_batch(db, projects)
 
     items = []
     for proj in projects:
@@ -237,7 +251,7 @@ def list_staff_projects_oversight(
                 if m.user and m.status == "ACTIVE"
             ]
 
-        prog_pct = calculate_project_progress(db, proj.id)
+        prog_pct = progress_by_proj.get(proj.id, 0.0)
         github_url = proj.github_link.repo_url if proj.github_link else None
 
         sub_count = 0
@@ -297,7 +311,7 @@ def list_staff_projects_oversight(
             )
         )
 
-    return items
+    return OffsetPaginatedResponse(items=items, **build_offset_meta(total, limit, offset))
 
 @router.get("/{project_id}", response_model=ProjectResponse)
 def get_project_details(
@@ -400,14 +414,16 @@ def _serialize_project_update(u: ProjectUpdate) -> ProjectUpdateResponse:
     )
 
 
-@router.get("/{project_id}/updates", response_model=List[ProjectUpdateResponse])
+@router.get("/{project_id}/updates", response_model=CursorPaginatedResponse[ProjectUpdateResponse])
 def list_project_updates(
     project_id: int,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    cursor: Optional[str] = Query(None, description="Keyset pagination cursor"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     """
-    List all informal updates and comments for a project.
+    List informal updates and comments for a project (keyset paginated).
     Accessible to current project members and workspace staff.
     """
     project = db.query(Project).filter(Project.id == project_id).first()
@@ -417,31 +433,63 @@ def list_project_updates(
             detail="Project not found or access denied."
         )
 
-    c_key = key_project_updates(project_id)
-    cached = cache.get(c_key)
-    if cached is not None:
-        return [ProjectUpdateResponse(**x) for x in cached]
+    c_key = f"{key_project_updates(project_id)}:l={limit}" if cursor is None else None
+    if c_key:
+        cached = cache.get(c_key)
+        if isinstance(cached, dict) and "items" in cached:
+            return CursorPaginatedResponse(
+                items=[ProjectUpdateResponse(**x) for x in cached["items"]],
+                next_cursor=cached.get("next_cursor"),
+                has_more=bool(cached.get("has_more", False)),
+                limit=limit,
+            )
 
-    updates = (
+    q = (
         db.query(ProjectUpdate)
         .options(
             joinedload(ProjectUpdate.author),
             selectinload(ProjectUpdate.comments).joinedload(UpdateComment.author),
         )
         .filter(ProjectUpdate.project_id == project.id)
-        .order_by(ProjectUpdate.created_at.desc(), ProjectUpdate.id.desc())
+    )
+    if cursor is not None:
+        try:
+            c_ts, c_id = decode_cursor(cursor)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        if c_ts is not None:
+            q = q.filter(
+                or_(
+                    ProjectUpdate.created_at < c_ts,
+                    and_(ProjectUpdate.created_at == c_ts, ProjectUpdate.id < c_id),
+                )
+            )
+        else:
+            q = q.filter(ProjectUpdate.id < c_id)
+
+    rows = (
+        q.order_by(ProjectUpdate.created_at.desc(), ProjectUpdate.id.desc())
+        .limit(limit + 1)
         .all()
     )
-
+    has_more = len(rows) > limit
+    updates = rows[:limit]
+    next_cursor = encode_cursor(updates[-1].created_at, updates[-1].id) if (has_more and updates) else None
     results = [_serialize_project_update(u) for u in updates]
-    cache.set(c_key, [r.model_dump() for r in results], ttl=120, tags=[f"project:{project_id}:updates", f"project:{project_id}"])
-    return results
+    if c_key:
+        cache.set(
+            c_key,
+            {"items": [r.model_dump() for r in results], "next_cursor": next_cursor, "has_more": has_more},
+            ttl=120,
+            tags=[f"project:{project_id}:updates", f"project:{project_id}"],
+        )
+    return CursorPaginatedResponse(items=results, next_cursor=next_cursor, has_more=has_more, limit=limit)
 
 
 @router.get("/{project_id}/thread", response_model=ProjectThreadResponse)
 def get_project_feedback_thread(
     project_id: int,
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),

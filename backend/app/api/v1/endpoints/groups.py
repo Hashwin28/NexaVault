@@ -3,14 +3,25 @@ import random
 import string
 from typing import List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
+from sqlalchemy import and_, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from app.api.deps import get_db, get_current_user, get_current_student, get_current_staff
+from app.core.pagination import (
+    CursorPaginatedResponse,
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    OffsetPaginatedResponse,
+    build_offset_meta,
+    decode_cursor,
+    encode_cursor,
+)
 from app.models.user import User
 from app.models.group import Group, GroupMembership, GroupAnnouncement
 from app.models.workspace import Workspace, WorkspaceGroup, WorkspaceMembership, WorkspaceStaff
 from app.models.project import Project
 from app.models.review import ReviewRound, Submission, SubmissionVersion, Review, ResultEntry
-from app.services.project_service import calculate_project_progress
+from app.services.project_service import calculate_project_progress, calculate_projects_progress_batch
 from app.schemas.group import (
     GroupCreate,
     GroupJoin,
@@ -123,7 +134,12 @@ def create_group(
             detail="This workspace is closed or archived and cannot accept new groups."
         )
 
-    # Check existing workspace membership lifecycle
+    # Check existing workspace membership lifecycle under lock/savepoint
+    ws_lock = db.query(Workspace).filter(Workspace.id == ws_id)
+    if db.get_bind() is not None and db.get_bind().dialect.name == "postgresql":
+        ws_lock = ws_lock.with_for_update()
+    ws_lock.first()
+
     wm = (
         db.query(WorkspaceMembership)
         .filter(
@@ -143,14 +159,27 @@ def create_group(
             wm.revoked_at = None
             db.flush()
     else:
-        wm = WorkspaceMembership(
-            workspace_id=ws_id,
-            user_id=current_student.id,
-            role="STUDENT",
-            status="ACTIVE",
-        )
-        db.add(wm)
-        db.flush()
+        try:
+            with db.begin_nested():
+                wm = WorkspaceMembership(
+                    workspace_id=ws_id,
+                    user_id=current_student.id,
+                    role="STUDENT",
+                    status="ACTIVE",
+                )
+                db.add(wm)
+                db.flush()
+        except IntegrityError:
+            wm = (
+                db.query(WorkspaceMembership)
+                .filter(
+                    WorkspaceMembership.workspace_id == ws_id,
+                    WorkspaceMembership.user_id == current_student.id,
+                )
+                .first()
+            )
+            if not wm or wm.status in ("SUSPENDED", "REMOVED"):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Workspace membership conflict.")
 
     # Check if student already belongs to an active group in THIS workspace
     existing_group = get_user_workspace_group(db, current_student.id, ws_id)
@@ -248,14 +277,19 @@ def get_my_current_group(
     cache.set(c_key, res.model_dump(), ttl=180, tags=[f"user:{current_student.id}", f"group:{group.id}"])
     return res
 
-@router.get("/my-workspaces", response_model=List[GroupResponse])
+@router.get("/my-workspaces", response_model=OffsetPaginatedResponse[GroupResponse])
 def get_my_workspace_groups(
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_student: User = Depends(get_current_student),
 ):
-    """Returns all active groups the student belongs to across their active workspaces."""
-    groups = get_user_active_groups(db, current_student.id)
-    return [build_group_response(g, db) for g in groups]
+    """Returns active groups the student belongs to across active workspaces (paginated)."""
+    groups = sorted(get_user_active_groups(db, current_student.id), key=lambda g: g.id)
+    total = len(groups)
+    page_groups = groups[offset : offset + limit]
+    items = [build_group_response(g, db) for g in page_groups]
+    return OffsetPaginatedResponse(items=items, **build_offset_meta(total, limit, offset))
 
 @router.get("/{group_id}", response_model=GroupResponse)
 def get_group_details(
@@ -689,9 +723,11 @@ def enroll_group_in_workspace(
 
 # --- DEDICATED STAFF GROUPS OVERSIGHT ENDPOINTS ---
 
-@router.get("/staff/oversight", response_model=List[StaffGroupOversightItem])
+@router.get("/staff/oversight", response_model=OffsetPaginatedResponse[StaffGroupOversightItem])
 def list_staff_groups_oversight(
     workspace_id: Optional[str] = Query(None, description="Optional workspace filter"),
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
@@ -710,7 +746,7 @@ def list_staff_groups_oversight(
         ws_ids.add(o.id)
 
     if not ws_ids:
-        return []
+        return OffsetPaginatedResponse(items=[], **build_offset_meta(0, limit, offset))
 
     if workspace_id:
         if workspace_id not in ws_ids:
@@ -722,22 +758,30 @@ def list_staff_groups_oversight(
     else:
         target_ws_ids = list(ws_ids)
 
-    # 2. Fetch enrollments with eager loading
-    enrollments = (
+    base_enr_q = (
         db.query(WorkspaceGroup)
+        .join(Group, WorkspaceGroup.group_id == Group.id)
+        .filter(WorkspaceGroup.workspace_id.in_(target_ws_ids), Group.is_deleted == False)
+    )
+    total = base_enr_q.count()
+
+    # 2. Fetch paginated enrollments with eager loading and unique tiebreaker
+    enrollments = (
+        base_enr_q
         .options(
             joinedload(WorkspaceGroup.workspace),
             joinedload(WorkspaceGroup.group).joinedload(Group.creator),
             joinedload(WorkspaceGroup.group).joinedload(Group.memberships).joinedload(GroupMembership.user),
         )
-        .filter(WorkspaceGroup.workspace_id.in_(target_ws_ids))
-        .order_by(WorkspaceGroup.enrolled_at.asc())
+        .order_by(WorkspaceGroup.enrolled_at.asc(), WorkspaceGroup.id.asc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
 
     group_ids = [enr.group_id for enr in enrollments if enr.group and not enr.group.is_deleted]
 
-    # 3. Pre-fetch associated projects in ONE query
+    # 3. Pre-fetch associated projects & batched progress (zero N+1)
     projects = (
         db.query(Project)
         .options(
@@ -748,8 +792,9 @@ def list_staff_groups_oversight(
         )
         .filter(Project.workspace_id.in_(target_ws_ids), Project.group_id.in_(group_ids))
         .all()
-    )
+    ) if group_ids else []
     project_by_ws_group = {(p.workspace_id, p.group_id): p for p in projects}
+    progress_by_proj = calculate_projects_progress_batch(db, projects)
 
     result = []
     for enr in enrollments:
@@ -778,7 +823,7 @@ def list_staff_groups_oversight(
         prog_pct = 0.0
 
         if proj:
-            prog_pct = calculate_project_progress(db, proj.id)
+            prog_pct = progress_by_proj.get(proj.id, 0.0)
             all_versions = []
             for sub in (proj.submissions or []):
                 round_obj = sub.round
@@ -854,7 +899,7 @@ def list_staff_groups_oversight(
             )
         )
 
-    return result
+    return OffsetPaginatedResponse(items=result, **build_offset_meta(total, limit, offset))
 
 
 @router.get("/{group_id}/oversight", response_model=StaffGroupOversightItem)
@@ -1073,25 +1118,48 @@ def _serialize_group_announcement(item: GroupAnnouncement) -> GroupAnnouncementR
     )
 
 
-@router.get("/{group_id}/announcements", response_model=List[GroupAnnouncementResponse])
+@router.get("/{group_id}/announcements", response_model=CursorPaginatedResponse[GroupAnnouncementResponse])
 def list_group_announcements(
     group_id: int,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    cursor: Optional[str] = Query(None, description="Keyset pagination cursor"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    List all faculty announcements and student-faculty messages for a specific group.
+    List faculty announcements and student-faculty messages for a specific group (keyset paginated).
     Strictly scoped to members of that group and its subjected faculty.
     """
     _require_group_channel_access(db, current_user, group_id)
-    items = (
+    q = (
         db.query(GroupAnnouncement)
         .options(joinedload(GroupAnnouncement.author))
         .filter(GroupAnnouncement.group_id == group_id)
-        .order_by(GroupAnnouncement.created_at.asc())
-        .all()
     )
-    return [_serialize_group_announcement(item) for item in items]
+    if cursor is not None:
+        try:
+            c_ts, c_id = decode_cursor(cursor)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        if c_ts is not None:
+            q = q.filter(
+                or_(
+                    GroupAnnouncement.created_at < c_ts,
+                    and_(GroupAnnouncement.created_at == c_ts, GroupAnnouncement.id < c_id),
+                )
+            )
+        else:
+            q = q.filter(GroupAnnouncement.id < c_id)
+    rows = q.order_by(GroupAnnouncement.created_at.desc(), GroupAnnouncement.id.desc()).limit(limit + 1).all()
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    next_cursor = encode_cursor(items[-1].created_at, items[-1].id) if (has_more and items) else None
+    return CursorPaginatedResponse(
+        items=[_serialize_group_announcement(item) for item in items],
+        next_cursor=next_cursor,
+        has_more=has_more,
+        limit=limit,
+    )
 
 
 @router.post(

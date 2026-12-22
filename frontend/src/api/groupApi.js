@@ -1,9 +1,12 @@
-import { apiRequest } from './client';
+import { apiRequest, appendPaginationParams, unwrapItems } from './client';
 
 export const groupApi = {
   getMyGroup: (workspaceId = null) =>
     apiRequest(`/groups/me${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''}`),
-  getMyGroups: () => apiRequest('/groups/my-workspaces'),
+  getMyGroups: (pagination = {}) => {
+    const q = appendPaginationParams(new URLSearchParams(), pagination).toString();
+    return apiRequest(`/groups/my-workspaces${q ? `?${q}` : ''}`).then(unwrapItems);
+  },
   getGroup: (id) => apiRequest(`/groups/${id}`),
   createGroup: (name, code = null, workspaceId = null) =>
     apiRequest('/groups/', {
@@ -29,12 +32,18 @@ export const groupApi = {
       method: 'POST',
       body: { workspace_id: workspaceId },
     }),
-  getStaffGroups: (workspaceId = null) =>
-    apiRequest(`/groups/staff/oversight${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''}`),
+  getStaffGroups: (workspaceId = null, pagination = {}) => {
+    const q = appendPaginationParams(new URLSearchParams(), pagination);
+    if (workspaceId) q.set('workspace_id', workspaceId);
+    const qs = q.toString();
+    return apiRequest(`/groups/staff/oversight${qs ? `?${qs}` : ''}`).then(unwrapItems);
+  },
   getStaffGroupDetail: (groupId) =>
     apiRequest(`/groups/${groupId}/oversight`),
-  getAnnouncements: (groupId) =>
-    apiRequest(`/groups/${groupId}/announcements`),
+  getAnnouncements: (groupId, pagination = {}) => {
+    const qs = appendPaginationParams(new URLSearchParams(), pagination).toString();
+    return apiRequest(`/groups/${groupId}/announcements${qs ? `?${qs}` : ''}`).then(unwrapItems);
+  },
   postAnnouncement: (groupId, payload) =>
     apiRequest(`/groups/${groupId}/announcements`, {
       method: 'POST',

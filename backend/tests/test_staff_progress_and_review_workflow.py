@@ -291,7 +291,7 @@ def test_review_queue_lifecycle_and_draft_publication(test_env, db_session):
     # 1. Check PENDING queue
     res_pending = client.get("/api/v1/reviews/queue?status_filter=PENDING", headers=auth_headers(staff.email))
     assert res_pending.status_code == 200
-    items = res_pending.json()
+    items = res_pending.json()["items"]
     assert any(item["version_id"] == ver_id for item in items)
     queue_item = next(item for item in items if item["version_id"] == ver_id)
     assert queue_item["github_commit_sha"] == "a1b2c3d4e5f6"
@@ -306,7 +306,7 @@ def test_review_queue_lifecycle_and_draft_publication(test_env, db_session):
     # Item is now in IN_REVIEW queue
     res_in_review = client.get("/api/v1/reviews/queue?status_filter=IN_REVIEW", headers=auth_headers(staff.email))
     assert res_in_review.status_code == 200
-    assert any(item["version_id"] == ver_id for item in res_in_review.json())
+    assert any(item["version_id"] == ver_id for item in res_in_review.json()["items"])
 
     # 3. Release Lock (Step: Release Claim)
     res_release_lock = client.post(f"/api/v1/reviews/{ver_id}/release-claim", headers=auth_headers(staff.email))
@@ -314,7 +314,7 @@ def test_review_queue_lifecycle_and_draft_publication(test_env, db_session):
 
     # Back in PENDING queue
     res_pending_again = client.get("/api/v1/reviews/queue?status_filter=PENDING", headers=auth_headers(staff.email))
-    assert any(item["version_id"] == ver_id for item in res_pending_again.json())
+    assert any(item["version_id"] == ver_id for item in res_pending_again.json()["items"])
 
     # 4. Claim again and evaluate
     client.post(f"/api/v1/reviews/{ver_id}/claim", headers=auth_headers(staff.email))
@@ -357,13 +357,13 @@ def test_review_queue_lifecycle_and_draft_publication(test_env, db_session):
     # Appears in EVALUATED queue
     res_eval_queue = client.get("/api/v1/reviews/queue?status_filter=EVALUATED", headers=auth_headers(staff.email))
     assert res_eval_queue.status_code == 200
-    eval_items = res_eval_queue.json()
+    eval_items = res_eval_queue.json()["items"]
     assert any(item["version_id"] == ver_id for item in eval_items)
 
     # Must NOT appear in PUBLISHED queue
     res_pub_queue = client.get("/api/v1/reviews/queue?status_filter=PUBLISHED", headers=auth_headers(staff.email))
     assert res_pub_queue.status_code == 200
-    assert not any(item["version_id"] == ver_id for item in res_pub_queue.json())
+    assert not any(item["version_id"] == ver_id for item in res_pub_queue.json()["items"])
 
     # Student checks results BEFORE publication -> MUST be empty!
     res_student_before = client.get("/api/v1/results/me", headers=auth_headers(student1.email))
@@ -371,14 +371,16 @@ def test_review_queue_lifecycle_and_draft_publication(test_env, db_session):
     student1_results_before = [r for r in res_student_before.json()["results"] if r["round_id"] == test_env["round"].id]
     assert len(student1_results_before) == 0
 
-    # 6. Publish results to students
-    res_publish = client.post(f"/api/v1/reviews/{ver_id}/release-results", headers=auth_headers(staff.email))
+    # 6. Submit -> Approve -> Publish results to students (confirm=true)
+    assert client.post(f"/api/v1/results/workspace/{test_env['workspace'].id}/rounds/{test_env['round'].id}/submit-review", headers=auth_headers(staff.email)).status_code == 200
+    assert client.post(f"/api/v1/results/workspace/{test_env['workspace'].id}/rounds/{test_env['round'].id}/approve", headers=auth_headers(staff.email)).status_code == 200
+    res_publish = client.post(f"/api/v1/reviews/{ver_id}/release-results?confirm=true", headers=auth_headers(staff.email))
     assert res_publish.status_code == 200
     assert res_publish.json()["released_count"] == 2
 
     # 7. Now in PUBLISHED queue
     res_pub_queue_after = client.get("/api/v1/reviews/queue?status_filter=PUBLISHED", headers=auth_headers(staff.email))
-    assert any(item["version_id"] == ver_id for item in res_pub_queue_after.json())
+    assert any(item["version_id"] == ver_id for item in res_pub_queue_after.json()["items"])
 
     # 8. Student 1 inspects their results -> Sees their marks!
     res_student1_after = client.get("/api/v1/results/me", headers=auth_headers(student1.email))

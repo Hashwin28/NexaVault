@@ -679,7 +679,7 @@ class TestRegressionStudentStaff:
 
         res = client.get("/api/v1/workspaces/", headers=auth_headers(staff))
         assert res.status_code == 200
-        ws_ids = [w["id"] for w in res.json()]
+        ws_ids = [w["id"] for w in res.json()["items"]]
         assert "STAFF-WS1" in ws_ids
 
     def test_student_cannot_access_staff_endpoints(self, client, db):

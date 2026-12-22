@@ -211,18 +211,22 @@ def setup_results_env(db_session: Session):
     alice_feedback = "Exceptional concurrency model design, thoroughly tested with zero deadlocks."
     bob_feedback = "Good module diagrams, but missed edge-case handling for partitioned networks."
     db_session.add(ResultEntry(
+        workspace_id=ws.id,
         review_id=rev_a1.id,
         student_id=student_a.id,
         round_id=round1.id,
         score=38.0,
+        row_status="entered",
         feedback=alice_feedback,
         is_released=True,
     ))
     db_session.add(ResultEntry(
+        workspace_id=ws.id,
         review_id=rev_a1.id,
         student_id=student_b.id,
         round_id=round1.id,
         score=28.5,
+        row_status="entered",
         feedback=bob_feedback,
         is_released=True,
     ))
@@ -248,18 +252,22 @@ def setup_results_env(db_session: Session):
     db_session.add(rev_a2)
     db_session.flush()
     db_session.add(ResultEntry(
+        workspace_id=ws.id,
         review_id=rev_a2.id,
         student_id=student_a.id,
         round_id=round2.id,
         score=58.0,
+        row_status="entered",
         feedback="Flawless final benchmark and deployment setup.",
         is_released=True,
     ))
     db_session.add(ResultEntry(
+        workspace_id=ws.id,
         review_id=rev_a2.id,
         student_id=student_b.id,
         round_id=round2.id,
         score=52.0,
+        row_status="entered",
         feedback="Clean implementation.",
         is_released=True,
     ))
@@ -287,10 +295,12 @@ def setup_results_env(db_session: Session):
     db_session.add(rev_b1)
     db_session.flush()
     db_session.add(ResultEntry(
+        workspace_id=ws.id,
         review_id=rev_b1.id,
         student_id=student_c.id,
         round_id=round1.id,
         score=0.0,
+        row_status="entered",
         feedback="Zero credit: empty repository and missing documentation.",
         is_released=True,
     ))

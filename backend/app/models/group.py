@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -103,6 +104,7 @@ class GroupMembership(Base):
             postgresql_where=text("status = 'ACTIVE'"),
         ),
         Index("ix_group_memberships_group_status", "group_id", "status"),
+        CheckConstraint("status IN ('ACTIVE', 'INACTIVE', 'REMOVED')", name="chk_gm_status_valid"),
     )
 
     def __repr__(self):

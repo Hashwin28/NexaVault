@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     RATE_LIMIT_REGISTER: str = os.getenv("RATE_LIMIT_REGISTER", "5/minute")
     RATE_LIMIT_REFRESH: str = os.getenv("RATE_LIMIT_REFRESH", "30/minute")
     RATE_LIMIT_SEARCH: str = os.getenv("RATE_LIMIT_SEARCH", "30/minute")
+    RATE_LIMIT_PUBLISH: str = os.getenv("RATE_LIMIT_PUBLISH", "10/minute")
+    RATE_LIMIT_IMPORT: str = os.getenv("RATE_LIMIT_IMPORT", "10/minute")
+    CSV_IMPORT_MAX_ROWS: int = int(os.getenv("CSV_IMPORT_MAX_ROWS", "5000"))
+    CSV_EXPORT_MAX_ROWS: int = int(os.getenv("CSV_EXPORT_MAX_ROWS", "10000"))
     TRUST_PROXY_HEADERS: bool = os.getenv("TRUST_PROXY_HEADERS", "false").lower() in ("1", "true", "yes")
     TRUSTED_PROXY_HOPS: int = max(1, int(os.getenv("TRUSTED_PROXY_HOPS", "1")))
     

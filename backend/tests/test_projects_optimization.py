@@ -152,10 +152,12 @@ def project_test_env(db_session: Session):
     for s in students:
         db_session.add(
             ResultEntry(
+                workspace_id=ws.id,
                 review_id=rev.id,
                 student_id=s.id,
                 round_id=rr.id,
                 score=28.5,
+                row_status="entered",
                 feedback="Strong work.",
                 is_released=True,
                 released_at=datetime.now(timezone.utc),
@@ -247,4 +249,4 @@ def test_cache_and_invalidation(project_test_env):
 
     # Updates list should reflect new item
     up_resp = client.get(f"/api/v1/projects/{pid}/updates", headers=headers)
-    assert len(up_resp.json()) == 2
+    assert len(up_resp.json()["items"]) == 2

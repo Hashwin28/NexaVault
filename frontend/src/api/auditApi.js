@@ -1,4 +1,4 @@
-import { apiRequest } from './client';
+import { apiRequest, appendPaginationParams, unwrapItems } from './client';
 
 export const auditApi = {
   /**
@@ -17,6 +17,7 @@ export const auditApi = {
     if (params.search) query.set('search', params.search);
     if (params.limit) query.set('limit', params.limit);
     if (params.offset !== undefined) query.set('offset', params.offset);
+    if (params.cursor) query.set('cursor', params.cursor);
 
     const qs = query.toString();
     return apiRequest(`/audit/activity${qs ? `?${qs}` : ''}`);
@@ -42,10 +43,12 @@ export const auditApi = {
   },
 
   /**
-   * Backward-compatible audit log endpoint
+   * Role-scoped keyset-paginated audit trail endpoint
    */
-  getAuditLogs: (workspaceId = null) => {
-    const query = workspaceId ? `?workspace_id=${workspaceId}` : '';
-    return apiRequest(`/audit/logs${query}`);
+  getAuditLogs: (workspaceId = null, pagination = {}) => {
+    const query = appendPaginationParams(new URLSearchParams(), pagination);
+    if (workspaceId) query.set('workspace_id', workspaceId);
+    const qs = query.toString();
+    return apiRequest(`/audit/logs${qs ? `?${qs}` : ''}`).then(unwrapItems);
   },
 };

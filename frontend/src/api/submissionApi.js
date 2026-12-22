@@ -5,10 +5,14 @@
  * draft saving, commit SHA binding, external resource linking, and final submission.
  */
 
-import { apiRequest } from './client';
+import { apiRequest, appendPaginationParams, unwrapItems } from './client';
 
 export const submissionApi = {
-  getSubmissions: (projectId, options = {}) => apiRequest(`/projects/${projectId}/submissions`, options),
+  getSubmissions: (projectId, options = {}, pagination = {}) => {
+    const q = appendPaginationParams(new URLSearchParams(), pagination);
+    const qs = q.toString();
+    return apiRequest(`/projects/${projectId}/submissions${qs ? `?${qs}` : ''}`, options).then(unwrapItems);
+  },
   createSubmission: (
     projectId,
     roundId,

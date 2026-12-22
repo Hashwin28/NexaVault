@@ -254,10 +254,11 @@ def test_student_domain_comprehensive():
     # Verify enrolled workspaces endpoint
     res = client.get("/api/v1/workspaces/", headers=auth_header(s1_token))
     assert res.status_code == 200
-    assert len(res.json()) == 1
-    assert res.json()[0]["id"] == ws_id
-    assert len(res.json()[0]["notices"]) == 1
-    assert res.json()[0]["notices"][0]["title"] == "Project Proposals Due Next Week"
+    ws_items = res.json()["items"]
+    assert len(ws_items) == 1
+    assert ws_items[0]["id"] == ws_id
+    assert len(ws_items[0]["notices"]) == 1
+    assert ws_items[0]["notices"][0]["title"] == "Project Proposals Due Next Week"
 
     # =========================================================================
     # 11. Unauthorized Student Cannot Access Another Group's Details
@@ -342,8 +343,9 @@ def test_student_domain_comprehensive():
     # Verify updates feed
     res = client.get(f"/api/v1/projects/{project_id}/updates", headers=auth_header(s1_token))
     assert res.status_code == 200
-    assert len(res.json()) == 1
-    assert len(res.json()[0]["comments"]) == 1
+    upd_items = res.json()["items"]
+    assert len(upd_items) == 1
+    assert len(upd_items[0]["comments"]) == 1
 
     # =========================================================================
     # 18. Unauthorized Student Cannot Access or Comment on Updates
@@ -428,17 +430,21 @@ def test_student_domain_comprehensive():
 
     # Enter unreleased score for student 1 (19/20) and student 2 (18/20)
     res_s1 = ResultEntry(
+        workspace_id=ws_id,
         review_id=review.id,
         student_id=s1_user["id"],
         round_id=round1_id,
         score=19.0,
+        row_status="entered",
         is_released=False  # Unreleased
     )
     res_s2 = ResultEntry(
+        workspace_id=ws_id,
         review_id=review.id,
         student_id=db.query(User).filter(User.email == f"student2.{uid.lower()}@nexavault.edu").first().id,
         round_id=round1_id,
         score=18.0,
+        row_status="entered",
         is_released=True,  # Released for Student 2
         released_at=datetime.now(timezone.utc)
     )

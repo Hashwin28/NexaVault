@@ -1,12 +1,22 @@
+import base64
+import json
 import os
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
 from fastapi.responses import FileResponse
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from app.core.config import settings
+from app.core.pagination import (
+    CursorPaginatedResponse,
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    OffsetPaginatedResponse,
+    build_offset_meta,
+)
 from app.core.rate_limit import get_real_client_ip, limiter
 from app.core.security import decode_access_token
 from app.core.permissions import can_access_workspace
@@ -27,12 +37,13 @@ from app.models.workspace import (
     WorkspaceNotice,
 )
 from app.models.group import Group, GroupMembership
-from app.models.review import ReviewRound, Submission, SubmissionVersion, Review, ResultEntry
+from app.models.review import AssessmentComponent, ReviewRound, Submission, SubmissionVersion, Review, ResultEntry
 from app.models.project import Project
-from app.services.project_service import calculate_project_progress
+from app.services.project_service import calculate_project_progress, calculate_projects_progress_batch
 from app.schemas.workspace import (
     WorkspaceCreate,
     WorkspaceResponse,
+    WorkspaceSettingsUpdate,
     WorkspaceStudentResponse,
     WorkspaceMemberResponse,
     WorkspaceMemberAddRequest,
@@ -170,32 +181,52 @@ def create_workspace(
 
 @router.get("/")
 def list_workspaces(
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Lists workspaces accessible to the authenticated user.
+    Lists workspaces accessible to the authenticated user (offset paginated).
     For Staff: returns workspaces where staff is owner or co-staff.
-    For Student: returns workspaces where active group is enrolled.
+    For Student: returns workspaces where active membership exists.
     """
     if current_user.role.lower() == "staff":
-        c_key = key_ws_list_staff(current_user.id)
+        c_key = f"{key_ws_list_staff(current_user.id)}:l={limit}:o={offset}"
         cached = cache.get(c_key)
-        if cached is not None:
-            return [WorkspaceResponse(**x) for x in cached]
+        if isinstance(cached, dict) and "items" in cached:
+            return OffsetPaginatedResponse(
+                items=[WorkspaceResponse(**x) for x in cached["items"]],
+                total=cached["total"],
+                limit=cached["limit"],
+                offset=cached["offset"],
+                page=cached["page"],
+                total_pages=cached["total_pages"],
+            )
 
         staff_entries = (
-            db.query(WorkspaceStaff)
+            db.query(WorkspaceStaff.workspace_id)
             .filter(WorkspaceStaff.user_id == current_user.id)
             .all()
         )
-        ws_ids = {s.workspace_id for s in staff_entries}
-        # Also include owned workspaces
-        owned = db.query(Workspace).filter(Workspace.owner_id == current_user.id).all()
-        for o in owned:
-            ws_ids.add(o.id)
+        ws_ids = {s[0] for s in staff_entries}
+        owned = db.query(Workspace.id).filter(Workspace.owner_id == current_user.id).all()
+        for (oid,) in owned:
+            ws_ids.add(oid)
 
-        workspaces = db.query(Workspace).filter(Workspace.id.in_(ws_ids)).order_by(Workspace.created_at.desc()).all()
+        if not ws_ids:
+            empty_env = OffsetPaginatedResponse(items=[], **build_offset_meta(0, limit, offset))
+            cache.set(c_key, empty_env.model_dump(), ttl=300, tags=[f"user:{current_user.id}:workspaces"])
+            return empty_env
+
+        base_q = db.query(Workspace).options(joinedload(Workspace.owner)).filter(Workspace.id.in_(ws_ids))
+        total = base_q.count()
+        workspaces = (
+            base_q.order_by(Workspace.created_at.desc(), Workspace.id.asc())
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
         results = []
         for ws in workspaces:
             role = "owner" if ws.owner_id == current_user.id else "costaff"
@@ -209,35 +240,50 @@ def list_workspaces(
                     owner_name=ws.owner.full_name if ws.owner else None,
                     is_open=ws.is_open,
                     is_archived=ws.is_archived,
+                    require_separate_approver=bool(getattr(ws, "require_separate_approver", False)),
                     created_at=ws.created_at,
                     role=role,
                 )
             )
-        cache.set(c_key, [r.model_dump() for r in results], ttl=300, tags=[f"user:{current_user.id}:workspaces"])
-        return results
+        env = OffsetPaginatedResponse(items=results, **build_offset_meta(total, limit, offset))
+        cache.set(c_key, env.model_dump(), ttl=300, tags=[f"user:{current_user.id}:workspaces"])
+        return env
     else:
         # Student view - workspace-centric membership + per-workspace group context
-        c_key = key_ws_list_student(current_user.id)
+        c_key = f"{key_ws_list_student(current_user.id)}:l={limit}:o={offset}"
         cached = cache.get(c_key)
-        if cached is not None:
-            return [WorkspaceStudentResponse(**x) for x in cached]
+        if isinstance(cached, dict) and "items" in cached:
+            return OffsetPaginatedResponse(
+                items=[WorkspaceStudentResponse(**x) for x in cached["items"]],
+                total=cached["total"],
+                limit=cached["limit"],
+                offset=cached["offset"],
+                page=cached["page"],
+                total_pages=cached["total_pages"],
+            )
 
-        wm_rows = (
+        wm_base = (
             db.query(WorkspaceMembership)
-            .options(joinedload(WorkspaceMembership.workspace))
             .join(Workspace, WorkspaceMembership.workspace_id == Workspace.id)
             .filter(
                 WorkspaceMembership.user_id == current_user.id,
                 WorkspaceMembership.status == "ACTIVE",
                 Workspace.is_archived == False,
             )
-            .order_by(WorkspaceMembership.joined_at.desc())
+        )
+        total = wm_base.count()
+        wm_rows = (
+            wm_base.options(joinedload(WorkspaceMembership.workspace))
+            .order_by(WorkspaceMembership.joined_at.desc(), WorkspaceMembership.workspace_id.asc())
+            .offset(offset)
+            .limit(limit)
             .all()
         )
 
         if not wm_rows:
-            cache.set(c_key, [], ttl=300, tags=[f"user:{current_user.id}"])
-            return []
+            empty_env = OffsetPaginatedResponse(items=[], **build_offset_meta(total, limit, offset))
+            cache.set(c_key, empty_env.model_dump(), ttl=300, tags=[f"user:{current_user.id}"])
+            return empty_env
 
         ws_ids = [wm.workspace_id for wm in wm_rows]
 
@@ -363,8 +409,9 @@ def list_workspaces(
                 )
             )
         tags = [f"user:{current_user.id}"] + [f"group:{gid}" for gid in group_ids]
-        cache.set(c_key, [r.model_dump() for r in results], ttl=300, tags=tags)
-        return results
+        env = OffsetPaginatedResponse(items=results, **build_offset_meta(total, limit, offset))
+        cache.set(c_key, env.model_dump(), ttl=300, tags=tags)
+        return env
 
 
 def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -781,14 +828,16 @@ def request_staff_access(
         resolved_at=req.resolved_at,
     )
 
-@router.get("/{workspace_id}/staff-requests", response_model=List[WorkspaceStaffRequestResponse])
+@router.get("/{workspace_id}/staff-requests", response_model=OffsetPaginatedResponse[WorkspaceStaffRequestResponse])
 def list_staff_requests(
     workspace_id: str,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
     """
-    Workspace owner lists pending staff access requests.
+    Workspace owner lists staff access requests (offset paginated).
     """
     if not is_workspace_owner(db, current_staff.id, workspace_id):
         raise HTTPException(
@@ -796,14 +845,17 @@ def list_staff_requests(
             detail="Workspace not found or owner permission required."
         )
 
+    base_q = db.query(WorkspaceStaffRequest).filter(WorkspaceStaffRequest.workspace_id == workspace_id)
+    total = base_q.count()
     requests = (
-        db.query(WorkspaceStaffRequest)
-        .filter(WorkspaceStaffRequest.workspace_id == workspace_id)
-        .order_by(WorkspaceStaffRequest.created_at.desc())
+        base_q.options(joinedload(WorkspaceStaffRequest.requester))
+        .order_by(WorkspaceStaffRequest.created_at.desc(), WorkspaceStaffRequest.id.desc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
 
-    return [
+    items = [
         WorkspaceStaffRequestResponse(
             id=r.id,
             workspace_id=r.workspace_id,
@@ -816,6 +868,7 @@ def list_staff_requests(
         )
         for r in requests
     ]
+    return OffsetPaginatedResponse(items=items, **build_offset_meta(total, limit, offset))
 
 @router.post("/{workspace_id}/staff-request/{request_id}/resolve", response_model=WorkspaceStaffRequestResponse)
 def resolve_staff_request(
@@ -1068,14 +1121,13 @@ def archive_workspace(
 @router.get("/{workspace_id}/groups")
 def list_workspace_groups(
     workspace_id: str,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
     """
-    Staff inspects enrolled groups in authorized workspace.
-    Returns complete group metadata, member rosters with student identifiers,
-    connected project status, submission rounds, review verdicts, and results release state.
-    Eliminates N+1 queries using targeted relationship eager loading.
+    Staff inspects enrolled groups in authorized workspace (offset paginated, zero N+1).
     """
     if not is_workspace_staff(db, current_staff.id, workspace_id):
         raise HTTPException(
@@ -1083,9 +1135,9 @@ def list_workspace_groups(
             detail="Workspace not found or access denied."
         )
 
-    c_key = key_ws_groups(workspace_id)
+    c_key = f"{key_ws_groups(workspace_id)}:l={limit}:o={offset}"
     cached = cache.get(c_key)
-    if cached is not None:
+    if isinstance(cached, dict) and "items" in cached:
         return cached
 
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
@@ -1095,23 +1147,29 @@ def list_workspace_groups(
             detail="Workspace not found."
         )
 
-    enrollments = (
+    base_q = (
         db.query(WorkspaceGroup)
-        .options(
+        .join(Group, WorkspaceGroup.group_id == Group.id)
+        .filter(WorkspaceGroup.workspace_id == workspace_id, Group.is_deleted == False)
+    )
+    total = base_q.count()
+    enrollments = (
+        base_q.options(
             joinedload(WorkspaceGroup.group)
             .joinedload(Group.creator),
             joinedload(WorkspaceGroup.group)
             .joinedload(Group.memberships)
             .joinedload(GroupMembership.user),
         )
-        .filter(WorkspaceGroup.workspace_id == workspace_id)
-        .order_by(WorkspaceGroup.enrolled_at.asc())
+        .order_by(WorkspaceGroup.enrolled_at.asc(), WorkspaceGroup.id.asc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
 
     group_ids = [enr.group_id for enr in enrollments if enr.group and not enr.group.is_deleted]
 
-    # Pre-fetch projects with GitHub link and submissions in ONE query
+    # Pre-fetch projects with GitHub link and submissions in ONE query + batched progress
     projects = (
         db.query(Project)
         .options(
@@ -1129,8 +1187,9 @@ def list_workspace_groups(
         )
         .filter(Project.workspace_id == workspace_id, Project.group_id.in_(group_ids))
         .all()
-    )
+    ) if group_ids else []
     project_by_group = {p.group_id: p for p in projects}
+    progress_by_proj = calculate_projects_progress_batch(db, projects)
 
     result = []
     for enr in enrollments:
@@ -1160,7 +1219,7 @@ def list_workspace_groups(
         prog_pct = 0.0
 
         if proj:
-            prog_pct = calculate_project_progress(db, proj.id)
+            prog_pct = progress_by_proj.get(proj.id, 0.0)
             all_versions = []
             for sub in (proj.submissions or []):
                 round_obj = sub.round
@@ -1231,20 +1290,20 @@ def list_workspace_groups(
             "results_status": results_status,
         })
 
-    cache.set(c_key, result, ttl=120, tags=[f"workspace:{workspace_id}"])
-    return result
+    env = {"items": result, **build_offset_meta(total, limit, offset)}
+    cache.set(c_key, env, ttl=120, tags=[f"workspace:{workspace_id}"])
+    return env
 
 @router.get("/{workspace_id}/projects")
 def list_workspace_projects(
     workspace_id: str,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
     """
-    Staff inspects projects in authorized workspace.
-    Returns complete project details, linked group metadata, member rosters,
-    submission history, review status, and result publication status.
-    Eliminates N+1 queries.
+    Staff inspects projects in authorized workspace (offset paginated, zero N+1).
     """
     if not is_workspace_staff(db, current_staff.id, workspace_id):
         raise HTTPException(
@@ -1252,9 +1311,9 @@ def list_workspace_projects(
             detail="Workspace not found or access denied."
         )
 
-    c_key = key_ws_projects(workspace_id)
+    c_key = f"{key_ws_projects(workspace_id)}:l={limit}:o={offset}"
     cached = cache.get(c_key)
-    if cached is not None:
+    if isinstance(cached, dict) and "items" in cached:
         return cached
 
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
@@ -1264,9 +1323,10 @@ def list_workspace_projects(
             detail="Workspace not found."
         )
 
+    base_q = db.query(Project).filter(Project.workspace_id == workspace_id)
+    total = base_q.count()
     projects = (
-        db.query(Project)
-        .options(
+        base_q.options(
             joinedload(Project.group)
             .joinedload(Group.memberships)
             .joinedload(GroupMembership.user),
@@ -1282,10 +1342,12 @@ def list_workspace_projects(
             .joinedload(SubmissionVersion.review)
             .joinedload(Review.result_entries),
         )
-        .filter(Project.workspace_id == workspace_id)
-        .order_by(Project.created_at.asc())
+        .order_by(Project.created_at.asc(), Project.id.asc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
+    progress_by_proj = calculate_projects_progress_batch(db, projects)
 
     result = []
     for proj in projects:
@@ -1303,7 +1365,7 @@ def list_workspace_projects(
                 if m.user and m.status == "ACTIVE"
             ]
 
-        prog_pct = calculate_project_progress(db, proj.id)
+        prog_pct = progress_by_proj.get(proj.id, 0.0)
         github_url = proj.github_link.repo_url if proj.github_link else None
 
         submissions_list = []
@@ -1372,8 +1434,9 @@ def list_workspace_projects(
             "results_status": results_status,
         })
 
-    cache.set(c_key, result, ttl=120, tags=[f"workspace:{workspace_id}"])
-    return result
+    env = {"items": result, **build_offset_meta(total, limit, offset)}
+    cache.set(c_key, env, ttl=120, tags=[f"workspace:{workspace_id}"])
+    return env
 
 # --- NOTICE BOARD ---
 
@@ -1499,16 +1562,38 @@ def trigger_expired_notices_cleanup(
     cleaned_count = cleanup_expired_notices_storage(db)
     return {"message": f"Successfully cleaned up {cleaned_count} expired notice image(s)."}
 
-@router.get("/{workspace_id}/notices", response_model=List[WorkspaceNoticeResponse])
+def _encode_notice_cursor(is_pinned: bool, created_at: datetime, notice_id: int) -> str:
+    dt = created_at.replace(tzinfo=timezone.utc) if created_at.tzinfo is None else created_at.astimezone(timezone.utc)
+    raw = json.dumps({"p": bool(is_pinned), "ts": dt.isoformat(), "id": int(notice_id)}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_notice_cursor(cursor: str):
+    padded = cursor + "=" * (-len(cursor) % 4)
+    try:
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        p = bool(data["p"])
+        dt = datetime.fromisoformat(str(data["ts"]).replace("Z", "+00:00"))
+        dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+        nid = int(data["id"])
+        if nid < 0:
+            raise ValueError("Invalid notice cursor id.")
+        return p, dt, nid
+    except Exception as exc:
+        raise ValueError("Invalid notice pagination cursor.") from exc
+
+
+@router.get("/{workspace_id}/notices", response_model=CursorPaginatedResponse[WorkspaceNoticeResponse])
 def get_workspace_notices(
     workspace_id: str,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    cursor: Optional[str] = Query(None, description="Keyset pagination cursor"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Get active notices for a workspace.
-    Enforces automatic 24-hour expiration: only notices where expires_at > now_utc are returned.
-    Expired notices are completely excluded from both regular and pinned sections.
+    Get active notices for a workspace (keyset paginated: is_pinned DESC, created_at DESC, id DESC).
+    Enforces automatic expiration: only notices where expires_at > now_utc are returned.
     """
     if not can_access_workspace(db, current_user.id, workspace_id):
         raise HTTPException(
@@ -1516,25 +1601,62 @@ def get_workspace_notices(
             detail="Workspace not found or access denied."
         )
 
-    # Opportunistically clean up expired images in storage
     try:
         cleanup_expired_notices_storage(db)
     except Exception:
         pass
 
     now_utc = datetime.now(timezone.utc)
-    notices = (
+    q = (
         db.query(WorkspaceNotice)
+        .options(joinedload(WorkspaceNotice.author))
         .filter(
             WorkspaceNotice.workspace_id == workspace_id,
             WorkspaceNotice.is_archived == False,
-            WorkspaceNotice.expires_at > now_utc
+            WorkspaceNotice.expires_at > now_utc,
         )
-        .order_by(WorkspaceNotice.is_pinned.desc(), WorkspaceNotice.created_at.desc())
+    )
+    if cursor is not None:
+        try:
+            c_pinned, c_ts, c_id = _decode_notice_cursor(cursor)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        if c_pinned:
+            q = q.filter(
+                or_(
+                    WorkspaceNotice.is_pinned == False,
+                    and_(
+                        WorkspaceNotice.is_pinned == True,
+                        or_(
+                            WorkspaceNotice.created_at < c_ts,
+                            and_(WorkspaceNotice.created_at == c_ts, WorkspaceNotice.id < c_id),
+                        ),
+                    ),
+                )
+            )
+        else:
+            q = q.filter(
+                WorkspaceNotice.is_pinned == False,
+                or_(
+                    WorkspaceNotice.created_at < c_ts,
+                    and_(WorkspaceNotice.created_at == c_ts, WorkspaceNotice.id < c_id),
+                ),
+            )
+
+    rows = (
+        q.order_by(WorkspaceNotice.is_pinned.desc(), WorkspaceNotice.created_at.desc(), WorkspaceNotice.id.desc())
+        .limit(limit + 1)
         .all()
     )
+    has_more = len(rows) > limit
+    notices = rows[:limit]
+    next_cursor = (
+        _encode_notice_cursor(notices[-1].is_pinned, notices[-1].created_at, notices[-1].id)
+        if (has_more and notices)
+        else None
+    )
 
-    result = [
+    items = [
         WorkspaceNoticeResponse(
             id=n.id,
             workspace_id=n.workspace_id,
@@ -1552,7 +1674,7 @@ def get_workspace_notices(
         )
         for n in notices
     ]
-    return result
+    return CursorPaginatedResponse(items=items, next_cursor=next_cursor, has_more=has_more, limit=limit)
 
 @router.post("/{workspace_id}/notices", response_model=WorkspaceNoticeResponse, status_code=status.HTTP_201_CREATED)
 async def create_notice(
@@ -1896,14 +2018,16 @@ def archive_notice(
 
 # --- REVIEW ROUNDS ---
 
-@router.get("/{workspace_id}/rounds", response_model=List[ReviewRoundResponse])
+@router.get("/{workspace_id}/rounds", response_model=OffsetPaginatedResponse[ReviewRoundResponse])
 def get_workspace_review_rounds(
     workspace_id: str,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Get review rounds list for a workspace.
+    Get review rounds list for a workspace (offset paginated).
     """
     if not can_access_workspace(db, current_user.id, workspace_id):
         raise HTTPException(
@@ -1911,18 +2035,27 @@ def get_workspace_review_rounds(
             detail="Workspace not found or access denied."
         )
 
-    c_key = key_ws_rounds(workspace_id)
+    c_key = f"{key_ws_rounds(workspace_id)}:l={limit}:o={offset}"
     cached = cache.get(c_key)
-    if cached is not None:
-        return [ReviewRoundResponse(**x) for x in cached]
+    if isinstance(cached, dict) and "items" in cached:
+        return OffsetPaginatedResponse(
+            items=[ReviewRoundResponse(**x) for x in cached["items"]],
+            total=cached["total"],
+            limit=cached["limit"],
+            offset=cached["offset"],
+            page=cached["page"],
+            total_pages=cached["total_pages"],
+        )
 
+    base_q = db.query(ReviewRound).filter(ReviewRound.workspace_id == workspace_id)
+    total = base_q.count()
     rounds = (
-        db.query(ReviewRound)
-        .filter(ReviewRound.workspace_id == workspace_id)
-        .order_by(ReviewRound.order_index.asc())
+        base_q.order_by(ReviewRound.order_index.asc(), ReviewRound.id.asc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
-    result = [
+    items = [
         ReviewRoundResponse(
             id=r.id,
             workspace_id=r.workspace_id,
@@ -1940,8 +2073,9 @@ def get_workspace_review_rounds(
         )
         for r in rounds
     ]
-    cache.set(c_key, [r.model_dump() for r in result], ttl=300, tags=[f"workspace:{workspace_id}:rounds", f"workspace:{workspace_id}"])
-    return result
+    env = OffsetPaginatedResponse(items=items, **build_offset_meta(total, limit, offset))
+    cache.set(c_key, env.model_dump(), ttl=300, tags=[f"workspace:{workspace_id}:rounds", f"workspace:{workspace_id}"])
+    return env
 
 @router.post("/{workspace_id}/rounds", response_model=ReviewRoundResponse, status_code=status.HTTP_201_CREATED)
 def create_review_round(
@@ -2217,6 +2351,18 @@ def delete_review_round(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot delete review round because submissions already exist for it."
         )
+    existing_results = db.query(ResultEntry).filter(ResultEntry.round_id == round_id).count()
+    if existing_results > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete review round because result entries exist for it."
+        )
+    existing_components = db.query(AssessmentComponent).filter(AssessmentComponent.round_id == round_id).count()
+    if existing_components > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete review round because assessment components exist for it."
+        )
 
     old_val = {
         "title": round_obj.title,
@@ -2257,7 +2403,10 @@ def enroll_in_workspace(
     Allows a student to enroll in an open, non-archived workspace independently of group assignment.
     Preserves suspended/removed restrictions and returns the workspace student view.
     """
-    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    ws_q = db.query(Workspace).filter(Workspace.id == workspace_id)
+    if db.get_bind() is not None and db.get_bind().dialect.name == "postgresql":
+        ws_q = ws_q.with_for_update()
+    ws = ws_q.first()
     if not ws:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found.")
     if ws.is_archived or not ws.is_open:
@@ -2284,13 +2433,27 @@ def enroll_in_workspace(
             wm.status = "ACTIVE"
             wm.revoked_at = None
     else:
-        wm = WorkspaceMembership(
-            workspace_id=workspace_id,
-            user_id=current_student.id,
-            role="STUDENT",
-            status="ACTIVE",
-        )
-        db.add(wm)
+        try:
+            with db.begin_nested():
+                wm = WorkspaceMembership(
+                    workspace_id=workspace_id,
+                    user_id=current_student.id,
+                    role="STUDENT",
+                    status="ACTIVE",
+                )
+                db.add(wm)
+                db.flush()
+        except IntegrityError:
+            wm = (
+                db.query(WorkspaceMembership)
+                .filter(
+                    WorkspaceMembership.workspace_id == workspace_id,
+                    WorkspaceMembership.user_id == current_student.id,
+                )
+                .first()
+            )
+            if not wm or wm.status in ("SUSPENDED", "REMOVED"):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Workspace membership conflict.")
 
     db.flush()
     log_audit(
@@ -2368,32 +2531,41 @@ def leave_workspace(
     return {"message": f"Left workspace '{workspace_id}' successfully."}
 
 
-@router.get("/{workspace_id}/members", response_model=List[WorkspaceMemberResponse])
+@router.get("/{workspace_id}/members", response_model=OffsetPaginatedResponse[WorkspaceMemberResponse])
 def list_workspace_members(
     workspace_id: str,
+    limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_staff: User = Depends(get_current_staff),
 ):
-    """Lists workspace memberships and their current group assignments within this workspace."""
+    """Lists workspace memberships and their current group assignments (offset paginated)."""
     if not is_workspace_staff(db, current_staff.id, workspace_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workspace not found or access denied.",
         )
 
+    base_q = db.query(WorkspaceMembership).filter(WorkspaceMembership.workspace_id == workspace_id)
+    total = base_q.count()
     wms = (
-        db.query(WorkspaceMembership)
-        .options(joinedload(WorkspaceMembership.user))
-        .filter(WorkspaceMembership.workspace_id == workspace_id)
-        .order_by(WorkspaceMembership.joined_at.asc())
+        base_q.options(joinedload(WorkspaceMembership.user))
+        .order_by(WorkspaceMembership.joined_at.asc(), WorkspaceMembership.id.asc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
+    user_ids = [wm.user_id for wm in wms]
     active_gms = (
         db.query(GroupMembership)
         .options(joinedload(GroupMembership.group))
-        .filter(GroupMembership.workspace_id == workspace_id, GroupMembership.status == "ACTIVE")
+        .filter(
+            GroupMembership.workspace_id == workspace_id,
+            GroupMembership.status == "ACTIVE",
+            GroupMembership.user_id.in_(user_ids),
+        )
         .all()
-    )
+    ) if user_ids else []
     gm_by_user = {gm.user_id: gm for gm in active_gms}
 
     items = []
@@ -2418,7 +2590,7 @@ def list_workspace_members(
                 group_name=gm.group.name if (gm and gm.group) else None,
             )
         )
-    return items
+    return OffsetPaginatedResponse(items=items, **build_offset_meta(total, limit, offset))
 
 
 @router.post("/{workspace_id}/members", response_model=WorkspaceMemberResponse, status_code=status.HTTP_201_CREATED)
@@ -2511,7 +2683,7 @@ def add_workspace_member(
         status=wm.status,
         joined_at=wm.joined_at,
         updated_at=wm.updated_at,
-        left_at=wm.left_at,
+        revoked_at=wm.revoked_at,
         group_id=gm.group_id if gm else None,
         group_name=gm.group.name if (gm and gm.group) else None,
     )
@@ -2601,7 +2773,7 @@ def update_workspace_member_status(
         status=wm.status,
         joined_at=wm.joined_at,
         updated_at=wm.updated_at,
-        left_at=wm.left_at,
+        revoked_at=wm.revoked_at,
         group_id=gm.group_id if gm else None,
         group_name=gm.group.name if (gm and gm.group) else None,
     )
@@ -2676,11 +2848,13 @@ def assign_student_to_workspace_group(
     if not is_workspace_staff(db, current_staff.id, workspace_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found or access denied.")
 
-    group = (
+    group_q = (
         db.query(Group)
         .filter(Group.id == group_id, Group.workspace_id == workspace_id, Group.is_deleted == False)
-        .first()
     )
+    if db.get_bind() is not None and db.get_bind().dialect.name == "postgresql":
+        group_q = group_q.with_for_update()
+    group = group_q.first()
     if not group:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -2771,3 +2945,51 @@ def assign_student_to_workspace_group(
     invalidate_user(assign_in.user_id)
     invalidate_workspace(workspace_id)
     return {"message": f"Assigned user {assign_in.user_id} to group '{group.name}' in workspace '{workspace_id}'."}
+
+
+@router.patch("/{workspace_id}/settings", response_model=WorkspaceResponse)
+def update_workspace_settings(
+    workspace_id: str,
+    payload: WorkspaceSettingsUpdate,
+    db: Session = Depends(get_db),
+    current_staff: User = Depends(get_current_staff),
+):
+    """Updates workspace governance settings (e.g., require_separate_approver)."""
+    if not can_manage_workspace(db, current_staff.id, workspace_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found or access denied.")
+
+    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found.")
+
+    old_val = {"require_separate_approver": bool(ws.require_separate_approver)}
+    ws.require_separate_approver = bool(payload.require_separate_approver)
+    new_val = {"require_separate_approver": bool(ws.require_separate_approver)}
+
+    log_audit(
+        db=db,
+        actor_id=current_staff.id,
+        action_type="workspace_settings_updated",
+        category="WORKSPACE",
+        entity_type="workspace",
+        workspace_id=workspace_id,
+        old_value=old_val,
+        new_value=new_val,
+    )
+    db.commit()
+    db.refresh(ws)
+    invalidate_workspace(workspace_id)
+    return WorkspaceResponse(
+        id=ws.id,
+        name=ws.name,
+        description=ws.description,
+        term=ws.term,
+        department=ws.department,
+        owner_id=ws.owner_id,
+        owner_name=ws.owner.full_name if ws.owner else None,
+        is_open=ws.is_open,
+        is_archived=ws.is_archived,
+        require_separate_approver=bool(ws.require_separate_approver),
+        created_at=ws.created_at,
+        role="owner" if ws.owner_id == current_staff.id else "costaff",
+    )

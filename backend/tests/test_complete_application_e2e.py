@@ -333,7 +333,7 @@ def test_e2e_workflow_03_to_07_submissions_review_and_feedback(e2e_env, db_sessi
     # Staff inspects review queue
     q_resp = client.get("/api/v1/reviews/queue", headers=staff_lead_headers)
     assert q_resp.status_code == 200
-    q_items = q_resp.json()
+    q_items = q_resp.json()["items"]
     assert any(item["version_id"] == version_id for item in q_items)
 
     # Staff Lead claims review
@@ -369,7 +369,7 @@ def test_e2e_workflow_03_to_07_submissions_review_and_feedback(e2e_env, db_sessi
     # Student views submissions list and checks round feedback & action required
     sub_check = client.get(f"/api/v1/projects/{proj.id}/submissions", headers=s1_headers)
     assert sub_check.status_code == 200
-    latest_v = sub_check.json()[0]["latest_version"]
+    latest_v = sub_check.json()["items"][0]["latest_version"]
     assert latest_v["status"] == "REVISION_REQUESTED"
     assert "split vote" in latest_v["feedback"]
 
@@ -468,8 +468,8 @@ def test_e2e_workflow_08_to_10_results_publication_and_progress(e2e_env, db_sess
     db_session.add(rev)
     db_session.flush()
 
-    r1 = ResultEntry(review_id=rev.id, student_id=s1.id, round_id=round_obj.id, score=36.0, is_released=False)
-    r2 = ResultEntry(review_id=rev.id, student_id=s2.id, round_id=round_obj.id, score=38.0, is_released=False)
+    r1 = ResultEntry(workspace_id=ws1.id, review_id=rev.id, student_id=s1.id, round_id=round_obj.id, score=36.0, row_status="entered", is_released=False)
+    r2 = ResultEntry(workspace_id=ws1.id, review_id=rev.id, student_id=s2.id, round_id=round_obj.id, score=38.0, row_status="entered", is_released=False)
     db_session.add_all([r1, r2])
     db_session.commit()
 
@@ -484,9 +484,15 @@ def test_e2e_workflow_08_to_10_results_publication_and_progress(e2e_env, db_sess
         assert ws1_draft["total_earned"] == 0.0
         assert ws1_draft["results"] == []
 
-    # 2. Staff publishes results for round
+    # 2. Staff submits -> approves -> publishes results for round
     staff_headers = auth_headers(staff_lead.email)
-    pub_resp = client.post(f"/api/v1/results/workspace/{ws1.id}/rounds/{round_obj.id}/publish", headers=staff_headers)
+    assert client.post(f"/api/v1/results/workspace/{ws1.id}/rounds/{round_obj.id}/submit-review", headers=staff_headers).status_code == 200
+    assert client.post(f"/api/v1/results/workspace/{ws1.id}/rounds/{round_obj.id}/approve", headers=staff_headers).status_code == 200
+    pub_resp = client.post(
+        f"/api/v1/results/workspace/{ws1.id}/rounds/{round_obj.id}/publish",
+        json={"confirm": True},
+        headers=staff_headers,
+    )
     assert pub_resp.status_code == 200, pub_resp.text
     pub_data = pub_resp.json()
     assert pub_data["published_count"] == 2
@@ -554,7 +560,7 @@ def test_e2e_workflow_11_notice_board(e2e_env, db_session):
     # Student views notices in ws1
     notices_resp = client.get(f"/api/v1/workspaces/{ws1.id}/notices", headers=s1_headers)
     assert notices_resp.status_code == 200
-    assert any(n["id"] == notice_id for n in notices_resp.json())
+    assert any(n["id"] == notice_id for n in notices_resp.json()["items"])
 
 
 def test_e2e_workflow_12_smart_search_scoping(e2e_env, db_session):
